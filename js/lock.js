@@ -1,5 +1,6 @@
 // Screen lock: a PIN, and fingerprint if the phone supports it.
 // It stops someone who picks up your unlocked phone. It does not encrypt the data on the device.
+import { useLayoutEffect } from '../vendor/preact.js';
 import { S, setMeta, eraseDevice } from './store.js';
 import { html, useState, useEffect, useRef, Icon } from './ui.js';
 const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))), un = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -39,7 +40,8 @@ export function Lock({ open }) {
       setP(''); setMsg('Wrong PIN. Try again.');
     }
   };
-  useEffect(() => { const k = e => { if (/^\d$/.test(e.key)) press(e.key); if (e.key === 'Backspace') setP(now.current.slice(0, -1)); }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); });
+  // Layout effect: the keyboard works from the moment the lock screen is visible
+  useLayoutEffect(() => { const k = e => { if (/^\d$/.test(e.key)) press(e.key); if (e.key === 'Backspace') setP(now.current.slice(0, -1)); }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); });
   const wait = S.sync.pending;
   return html`<div class="lock"><h1>Kanakku</h1><div class="dots" role="img" aria-label=${p.length + ' of 4 digits'}>${[0, 1, 2, 3].map(i => html`<i class=${i < p.length ? 'on' : ''}></i>`)}</div>
     <p role="status" style="min-height:25px">${msg || 'Enter your PIN'}</p>

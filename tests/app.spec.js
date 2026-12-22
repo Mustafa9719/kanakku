@@ -9,7 +9,8 @@ const add = async (page, amount, cat, note) => {
   await page.getByRole('button', { name: 'Save entry' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 };
-test.beforeEach(async ({ page }) => { page.on('pageerror', e => { throw e; }); });
+const noSync = c => c.route('**/config.js', r => r.fulfill({ contentType: 'text/javascript', body: `export const SUPABASE_URL='';export const SUPABASE_KEY='';` }));   // tests never touch the real database
+test.beforeEach(async ({ page, context }) => { await noSync(context); page.on('pageerror', e => { throw e; }); });
 
 test('add, edit, delete, undo, and keep after reload', async ({ page }) => {
   await page.goto('/');
@@ -75,7 +76,7 @@ test('PIN lock and fingerprint', async ({ page, context }) => {
   await page.getByRole('switch').click(); await expect(page.getByText('Fingerprint is on')).toBeVisible(); await page.reload(); await expect(page.locator('main')).toBeVisible();
 });
 test('opens and saves with no internet', async ({ browser }) => {
-  const c = await browser.newContext({ serviceWorkers: 'allow', viewport: { width: 400, height: 800 } }), page = await c.newPage();
+  const c = await browser.newContext({ serviceWorkers: 'allow', viewport: { width: 400, height: 800 } }), page = await c.newPage(); await noSync(c);
   await page.goto('http://localhost:4173/'); await page.evaluate(() => navigator.serviceWorker.ready); await page.waitForFunction(() => navigator.serviceWorker.controller);
   await c.setOffline(true); await page.reload(); await add(page, 45, 'Snacks & tea', 'Offline tea'); await page.reload();
   await expect(page.getByRole('button', { name: /Offline tea/ })).toBeVisible(); await c.close();

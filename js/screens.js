@@ -38,7 +38,7 @@ export function Home() {
   const dues = due(addDays(today(), 7)), fl = flagged().length, recent = txns().filter(t => t.date <= today()).slice(0, 6), goals = list('goals');
   const kept = sum(list('recurring').filter(r => r.kind === 'expense' && !isPlan(r) && !cats().get(r.category_id)?.outside_cap && ['need', 'want'].includes(cats().get(r.category_id)?.nature)), r => r.amount * dueDates(r, `${m}-${daysIn(m)}`, has).length), free = r2(left - kept);
   const over = Object.entries(s.byCat).map(([id, v]) => ({ c: cats().get(id), v })).filter(x => x.c?.budget && x.v >= x.c.budget * .9), pl = list('recurring').length ? planData() : null;
-  const stale = S.sync.state === 'off' && txns().length > 20 && (!S.meta.backed || S.meta.backed < addDays(today(), -30)) && !self.PREVIEW;
+  const stale = ['off', 'signedout'].includes(S.sync.state) && txns().length > 20 && (!S.meta.backed || S.meta.backed < addDays(today(), -30)) && !self.PREVIEW;
   const b = bal(), ready = sum(accounts().filter(a => READY.includes(a.type)), a => b[a.id]);
   const pay = async (d, skip) => {
     const row = fromRule(d.r, d.date);
