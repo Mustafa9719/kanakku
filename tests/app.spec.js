@@ -83,6 +83,56 @@ test('opens and saves with no internet', async ({ browser }) => {
   await expect(page.getByRole('button', { name: /Offline tea/ })).toBeVisible(); await c.close();
 });
 
+// ---- Insights: Spending, Future, Invest
+const history_ = page => page.evaluate(async () => {        // 100 ordinary days, one salary a month, one planned cost
+  const { putRaw, save, done } = await import('/js/store.js'), { addDays, today, monthOf, addMonth } = await import('/js/logic.js'), t = today(), rows = [];
+  const add = (o, i) => rows.push({ id: 'h' + rows.length, kind: 'expense', account_id: 'bank', to_account_id: null, category_id: 'groceries', person: null, tag: null, note: null, shared: false, flag: null, src: null, edited_at: '2026-01-01T00:00:00.000Z', deleted_at: null, dirty: 1, ...o });
+  add({ kind: 'opening', amount: 95000, date: addDays(t, -130), category_id: null });
+  for (let i = 0; i < 100; i++) { const d = addDays(t, -i); add({ amount: 700 + (i * 37) % 500, date: d, note: 'Shop' }); add({ amount: 60, date: d, category_id: 'snacks', note: i % 2 ? 'Tea' : 'tea' }); if (i % 11 === 0) add({ amount: 3000, date: d, category_id: 'medical', note: 'Clinic' }); }
+  for (let k = 0; k < 4; k++) { const m = addMonth(monthOf(t), -k); add({ kind: 'income', amount: 60000, date: m + '-01', category_id: 'salary' }); add({ amount: 9000, date: m + '-01', category_id: 'rent', note: 'Rent' }); add({ amount: 6000, date: m + '-02', category_id: 'furniture', note: 'Chair' }); }
+  await putRaw('transactions', rows); await done();
+  await save({ prefs: { id: 'main', cap: 35000 }, recurring: [{ id: 'big', name: 'Big function', kind: 'expense', amount: 70000, category_id: 'gifts', account_id: 'bank', to_account_id: null, person: null, freq: 'once', start: addMonth(monthOf(t), 2) + '-10', auto: false, shared: false }, { id: 'rent', name: 'Rent', kind: 'expense', amount: 9000, category_id: 'rent', account_id: 'bank', to_account_id: null, person: null, freq: 'monthly', start: addMonth(monthOf(t), 1) + '-01', auto: false, shared: false }] });
+});
+const lasts = async p => +(await p.locator('.score b').innerText()).match(/\d+/)[0];
+test('spending: findings, items inside a category, and the way to the entries', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 22, 10)); await page.goto('/'); await page.waitForSelector('.hero'); await history_(page); await page.getByRole('button', { name: 'Insights' }).click();
+  await expect(page.getByRole('heading', { name: 'What stands out' })).toBeVisible(); await expect(page.locator('.plot svg').first()).toHaveAttribute('aria-label', /Expected at the end/); await expect(page.getByText('Most likely end')).toBeVisible();
+  await page.locator('.bars summary', { hasText: 'Snacks & tea' }).click(); await expect(page.locator('.its button', { hasText: 'Tea' }).first()).toContainText('22 times');      // Tea and tea are one item
+  await page.locator('.its button', { hasText: /tea.*22 times/i }).click(); await expect(page.getByText('22 entries, ₹1,320 spent')).toBeVisible();
+  await page.goBack(); await page.getByRole('button', { name: 'Previous month' }).click(); await expect(page.getByRole('heading', { name: 'November 2026' })).toBeVisible(); await page.getByText('Month by month').click(); await page.getByRole('cell', { name: /^Medical, November/ }).click(); await expect(page.locator('.chip', { hasText: 'Medical' })).toBeVisible();
+});
+test('future: chance, what if, afford; the saved plan stays as it was', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 22, 10)); await page.goto('/'); await page.waitForSelector('.hero'); await history_(page); await page.goto('/#plan');
+  await expect(page.locator('.lead')).toContainText('100 tries'); const plan = await lasts(page); expect(await page.locator('.hund i').count()).toBe(100);
+  await page.locator('#wspend').fill('60000'); const high = await lasts(page); expect(high).toBeLessThan(plan); await expect(page.locator('.score')).toContainText(`instead of ${plan}`);
+  await page.locator('.sws .sw', { hasText: 'Big function' }).click(); expect(await lasts(page)).toBeGreaterThan(high);
+  await page.getByRole('button', { name: 'Reset' }).click(); expect(await lasts(page)).toBe(plan);
+  await page.fill('#afford', '900000'); await expect(page.locator('.afford [role=status]')).toHaveClass(/bad/); await page.fill('#afford', '10'); await expect(page.locator('.afford [role=status]')).not.toHaveClass(/bad/);
+  expect(await page.evaluate(async () => { const { S } = await import('/js/store.js'); return [S.prefs.get('main').plan_spend ?? null, [...S.recurring.values()].filter(r => r.deleted_at).length]; })).toEqual([null, 0]);
+  await page.locator('#wspend').fill('31000'); await page.getByRole('button', { name: 'Use ₹31,000 as my plan' }).click(); await expect(page.getByText('Saved to your plan')).toBeVisible(); await page.reload(); await expect(page.locator('#wspend')).toHaveValue('31000');
+});
+test('entries that stop some days ago are counted from their last day', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 8, 10)); await page.goto('/'); await page.waitForSelector('.hero'); await history_(page); await page.goto('/#insights'); await expect(page.getByText('Your entries stop')).toHaveCount(0); const then = await page.locator('.huge + .dim').innerText();
+  await page.clock.setFixedTime(new Date(2026, 11, 20, 10)); await page.reload(); await expect(page.getByText('Your entries stop on Tue, 8 Dec.')).toBeVisible(); expect(await page.locator('.huge + .dim').innerText()).toBe(then);
+});
+test('invest: get, need, other places, fit and add to bills', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 22, 10)); await page.goto('/'); await page.waitForSelector('.hero'); await history_(page); await page.goto('/#invest');
+  await expect(page.locator('.huge')).toHaveText('about ₹9,02,000'); await expect(page.locator('.trio')).toContainText('₹6,99,000'); await expect(page.getByText('467 past 10-year periods')).toBeVisible();
+  await page.locator('#iyears').fill('5'); await expect(page.locator('.facts')).toContainText('15 in 100'); await page.locator('#iyears').fill('10');
+  await page.locator('.ranges button', { hasText: 'Bank deposit' }).click(); await expect(page.locator('.huge')).toHaveText('₹8,24,391'); await expect(page.locator('.trio')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Your own rate' }).click(); await page.fill('#iown', '24'); await expect(page.getByText('Nothing safe pays that for certain')).toBeVisible();
+  await page.getByRole('button', { name: 'Gold BeES' }).first().click(); await page.getByRole('button', { name: 'What do I need?' }).click(); await expect(page.locator('.huge')).toHaveText('₹5,550'); await expect(page.getByText('₹7,160 a month')).toBeVisible();
+  await page.fill('#itarget', '0'); await expect(page.getByText('Enter the amount you want')).toBeVisible(); await page.getByRole('button', { name: 'What will I get?' }).click(); await page.fill('#imonthly', 'abc'); await expect(page.getByText('Enter an amount to see')).toBeVisible(); await page.fill('#imonthly', '2,000');
+  await expect(page.locator('.panel [role=status]')).toBeVisible(); await page.locator('.ready button', { hasText: 'Term life' }).click(); await expect(page.getByText('2 of 4 done')).toBeVisible(); await page.waitForTimeout(300);
+  await page.reload(); await expect(page.locator('#imonthly')).toHaveValue('2,000'); await expect(page.getByText('2 of 4 done')).toBeVisible();      // remembered on this device
+  await page.getByRole('button', { name: 'Add to my bills' }).click(); await expect(page.locator('#bname')).toHaveValue('Gold BeES'); await expect(page.locator('#bdate')).toHaveValue('2027-01-05'); await page.getByRole('button', { name: 'Save', exact: true }).click(); await expect(page.getByText('Bill saved')).toBeVisible();
+});
+test('new pages work before there is any data, and fit a small phone', async ({ page }) => {
+  await page.setViewportSize({ width: 340, height: 700 });
+  for (const h of ['insights', 'plan', 'invest']) { await page.goto('/#' + h); await expect(page.locator('.pages')).toBeVisible(); expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(340); }
+  await history_(page); for (const h of ['insights', 'plan', 'invest']) { await page.goto('/#' + h); await page.waitForTimeout(200); for (const d of await page.locator('.fold > summary').all()) await d.click(); expect(await page.evaluate(() => document.documentElement.scrollWidth), h).toBeLessThanOrEqual(340); }
+});
+
 // ---- sync, against the real schema.sql in an in-memory PostgreSQL
 const device = async (browser, s, email) => { const c = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 400, height: 850 } }); await s.attach(c); const p = await c.newPage(); p.ctx = c; p.on('pageerror', e => { throw e; });
   await p.goto('http://localhost:4173/#sync'); await p.fill('#email', email); await p.fill('#password', 'pw'); await p.getByRole('button', { name: 'Sign in' }).click(); await now(p); return p; };
@@ -259,5 +309,5 @@ test('stays quick with 12,000 entries (about 7 years)', async ({ page }) => {
   await page.goto('/'); await page.waitForSelector('.hero'); await page.evaluate(async () => { const { putRaw } = await import('/js/store.js'); const c = ['groceries', 'fuel', 'snacks', 'rent', 'medical']; await putRaw('transactions', Array.from({ length: 12000 }, (_, i) => { const d = new Date(2026, 11, 22 - i / 5); return { id: 'p' + i, kind: 'expense', amount: 10 + i % 700, date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, account_id: 'cash', category_id: c[i % 5], note: 'Shop ' + i % 90, shared: false, flag: null, src: null, edited_at: d.toISOString(), deleted_at: null, dirty: 0 }; })); });
   const t0 = Date.now(); await page.reload(); await page.waitForSelector('.hero .big'); const open = Date.now() - t0;
   const t1 = Date.now(); await add(page, 5, 'Groceries'); const save = Date.now() - t1; const t2 = Date.now(); await page.getByRole('button', { name: 'Insights' }).click(); await page.waitForSelector('.trend'); const ins = Date.now() - t2;
-  console.log(`open ${open} ms, add an entry ${save} ms, insights ${ins} ms`); expect(open).toBeLessThan(4000); expect(save).toBeLessThan(4000);
+  const t3 = Date.now(); await page.getByRole('button', { name: 'Future' }).click(); await page.waitForSelector('.hund'); const fut = Date.now() - t3; console.log(`open ${open} ms, add an entry ${save} ms, insights ${ins} ms, future ${fut} ms`); expect(fut).toBeLessThan(3000); expect(open).toBeLessThan(4000); expect(save).toBeLessThan(4000);
 });

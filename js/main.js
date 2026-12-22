@@ -6,8 +6,9 @@ import { FORMS } from './forms.js';
 import { Lock } from './lock.js';
 import { today } from './logic.js';
 import * as P from './screens.js';
+import { Spending, Future, Invest } from './insights.js';
 
-const PAGES = { home: P.Home, entries: P.Entries, insights: P.Insights, more: P.More, goals: P.Goals, bills: P.Bills, plan: P.Plan, people: P.People, accounts: P.Accounts, categories: P.Categories, check: P.Check, shared: P.Shared, bin: P.Bin, backup: P.Backup, sync: P.SyncPage, lock: P.LockPage, import: P.Import };
+const PAGES = { home: P.Home, entries: P.Entries, insights: Spending, plan: Future, invest: Invest, more: P.More, goals: P.Goals, bills: P.Bills, people: P.People, accounts: P.Accounts, categories: P.Categories, check: P.Check, shared: P.Shared, bin: P.Bin, backup: P.Backup, sync: P.SyncPage, lock: P.LockPage, import: P.Import };
 const NAV = [['home', 'house', 'Home'], ['entries', 'list', 'Entries'], ['add', 'plus', 'Add'], ['insights', 'chart-column', 'Insights'], ['more', 'menu', 'More']];
 let locked = false;
 function App() {
@@ -24,7 +25,7 @@ function App() {
   }, []);
   if (locked) return html`<${Lock} open=${() => { locked = false; tick(Date.now()); }}/>`;
   const page = PAGES[A.page] ? A.page : 'home', Page = PAGES[page], Form = A.sheet && FORMS[A.sheet.type];
-  const at = NAV.some(n => n[0] === page) ? page : 'more';
+  const at = NAV.some(n => n[0] === page) ? page : ['plan', 'invest'].includes(page) ? 'insights' : 'more';
   return html`<nav aria-label="Main">${NAV.map(([p, ic, t]) => p === 'add' ? html`<button class="add" onClick=${() => openSheet('entry')}><${Icon} n=${ic}/>${t}</button>` : html`<button aria-current=${at === p ? 'page' : null} onClick=${() => go(p)}><${Icon} n=${ic}/>${t}</button>`)}</nav>
     <main><${Page} key=${page}/></main>${Form && html`<${Form} key=${A.sheet.key} data=${A.sheet.data || {}}/>`}
     ${A.toast && html`<div class="toast" role="status"><span class="grow">${A.toast.text}</span>${A.toast.action && html`<button onClick=${() => { const r = A.toast.run; set({ toast: null }); r(); }}>${A.toast.action}</button>`}</div>`}`;

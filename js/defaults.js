@@ -51,6 +51,9 @@ export const CATEGORIES = [
   C('other_in', 'Other income', 'tag', 'Income', 'income'),
 ].map((c, i) => ({ ...c, sort: i }));
 
+// One-time by nature. They count as spending, but a new sofa says nothing about how you will spend next month.
+export const LUMPY = new Set(['furniture', 'home_setup', 'gadgets', 'vehicle', 'vehicle_ins', 'health_ins', 'life_ins', 'documents']);
+
 export const ACCOUNTS = [
   { id: 'cash', name: 'Cash', type: 'cash', sort: 0, hidden: false },
   { id: 'bank', name: 'Bank account', type: 'bank', sort: 1, hidden: false },

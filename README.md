@@ -14,11 +14,15 @@ A money tracker that works offline and syncs between devices. "Kanakku" is Tamil
 
 | Part | File |
 | --- | --- |
-| Calculations | `js/logic.js` |
+| Calculations: balances, months, bills, forecast | `js/logic.js` |
+| Analysis: usual spending, findings, 2,000 possible years drawn from your own days | `js/analysis.js` |
+| Investing: a plan replayed through every past period | `js/invest.js`, with prices in `js/history.js` |
+| Price history pipeline (Python: extract, check, transform, load) | `tools/history/build.py` |
+| Answers shared by the screens, worked out once and kept | `js/data.js` |
 | Device database (IndexedDB) | `js/store.js` |
 | Sync: send, fetch, newest edit wins | `js/sync.js` |
 | Import pipeline: extract, transform, plan | `js/importer.js` |
-| Screens and forms | `js/screens.js`, `js/forms.js`, `js/ui.js` |
+| Screens and forms | `js/screens.js`, `js/insights.js`, `js/charts.js`, `js/forms.js`, `js/ui.js` |
 | Offline copy of the app | `sw.js` |
 | Database tables, privacy rules, report views | `supabase/schema.sql` |
 
@@ -32,6 +36,8 @@ A money tracker that works offline and syncs between devices. "Kanakku" is Tamil
 - Open devices ask one small question (`sync_state()`) every 15 seconds and download only when something changed.
 
 `tests/app.spec.js` proves this with random storms: four devices, two people, lost replies, dropped connections and wrong clocks, against the real `schema.sql`. At the end every device must equal the database.
+
+`node tests/calc.test.mjs` checks the calculations behind the Future and Invest pages.
 
 ## Change the app
 

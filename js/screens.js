@@ -1,33 +1,16 @@
 import { html, useState, useEffect, num, A, Icon, Top, Tabs, Switch, Field, Entry, CatIcon, openSheet, set, go, toast, fail, saveFile, titleOf } from './ui.js';
-import { S, TABLES, txns, cats, accounts, list, prefs, save, putRaw, done, setMeta, memo, fromRule, backup, restore, csv, eraseDevice, uid } from './store.js';
-import { rs, sum, today, monthOf, monthName, addMonth, daysIn, dayName, monthStats, balances, people, goalStats, dueDates, nextDate, reviewText, addDays, r2, KINDS, forecast, lowest, withCost, median, isPlan, twin, worthAt } from './logic.js';
+import { S, TABLES, txns, cats, accounts, list, prefs, save, putRaw, done, setMeta, fromRule, backup, restore, csv, eraseDevice, uid } from './store.js';
+import { rs, sum, today, monthOf, monthName, addMonth, daysIn, dayName, balances, people, goalStats, dueDates, nextDate, addDays, r2, KINDS, median, isPlan, twin } from './logic.js';
 import { ACCOUNT_TYPES, READY } from './defaults.js';
+import { stats, bal, has, due, other, flagged, planData, mon } from './data.js';
 import { configured, signIn, signOut, sync } from './sync.js';
 import { setPin, checkPin, bioPossible, bioAdd } from './lock.js';
-
-const stats = (m, d) => memo(`st${m}${d || ''}`, () => monthStats(txns(), cats(), m, d));
-const bal = () => memo('bal', () => balances(txns()));
-const has = id => S.transactions.has(id);
-const due = until => list('recurring').filter(r => !r.auto).flatMap(r => dueDates(r, until, has).map(date => ({ r, date }))).sort((a, b) => a.date.localeCompare(b.date));
-const other = () => (S.meta.members || []).find(m => m.user_id !== S.meta.user?.id)?.name;
-export const flagged = () => txns().filter(t => t.flag);
 
 const SYNC = { off: ['cloud-off', 'This device only'], signedout: ['cloud-off', 'Not signed in'], idle: ['cloud', 'Synced'], syncing: ['refresh-cw', 'Syncing'], offline: ['cloud-off', 'Offline'], error: ['cloud-alert', 'Sync problem'] };
 export function SyncButton() {
   const s = S.sync, [ic, tx] = SYNC[s.state] || SYNC.off;
   return html`<button class="row" style="min-height:44px;gap:7px;font-size:15px" onClick=${() => go('sync')}><${Icon} n=${ic}/>${s.state === 'signedout' ? 'Sign in to sync' : s.pending && s.state !== 'off' && s.state !== 'syncing' ? `${s.pending} waiting` : tx}</button>`;
 }
-
-/** Everything the Plan page works from. */
-const planData = () => memo('plan', () => {
-  const t = today(), m = monthOf(t), b = bal(), acc = accounts().filter(a => READY.includes(a.type)), full = [-1, -2, -3].map(i => stats(addMonth(m, i))).filter(x => x.spent > 0);
-  const recent = full.map(x => x.capped), usual = r2(median(recent)), cap = +prefs().cap || 0;
-  const income = +(prefs().plan_income ?? median(full.map(x => x.income))) || 0, spend = +(prefs().plan_spend ?? (cap || usual)) || 0;
-  const start = sum(acc, a => b[a.id]), look = spend => forecast({ start, income, spend, received: stats(m).income, rules: list('recurring'), cats: cats(), ready: new Set(acc.map(a => a.id)), has });
-  const rows = look(spend), real = usual > spend * 1.05 ? look(usual) : null;
-  return { real, realShort: real?.find(x => x.end < 0), start, income, spend, usual, recent, rows, low: lowest(rows), short: rows.find(x => x.end < 0), deposits: sum(accounts().filter(a => a.type === 'deposit'), a => b[a.id]) };
-});
-const mon = m => monthName(m, { month: 'long', ...(m.slice(0, 4) !== today().slice(0, 4) ? { year: 'numeric' } : {}) });
 
 function Notes({ left, cap, kept }) {
   const n = 40, each = cap / n, f = Math.max(0, left) / each, k = Math.max(0, left - kept) / each;
@@ -78,11 +61,11 @@ export function Entries() {
   const [q, setQ] = useState(''), [n, setN] = useState(80), f = A.filter || {};
   const setF = v => set({ filter: v }), w = q.trim().toLowerCase();
   const rows = txns().filter(t => (!f.kind || t.kind === f.kind || (f.kind === 'person' && /^person|settle/.test(t.kind))) && (!f.category_id || t.category_id === f.category_id || (f.category_id === 'other' && t.kind === 'expense' && !cats().has(t.category_id)))
-    && (!f.account_id || t.account_id === f.account_id || t.to_account_id === f.account_id) && (!f.from || t.date >= f.from) && (!f.to || t.date <= f.to) && (!f.min || Math.abs(t.amount) >= +f.min) && (!f.max || Math.abs(t.amount) <= +f.max) && (!f.tag || t.tag === f.tag) && (!f.person || (t.person || '').toLowerCase() === f.person)
+    && (!f.account_id || t.account_id === f.account_id || t.to_account_id === f.account_id) && (!f.from || t.date >= f.from) && (!f.to || t.date <= f.to) && (!f.min || Math.abs(t.amount) >= +f.min) && (!f.max || Math.abs(t.amount) <= +f.max) && (!f.tag || t.tag === f.tag) && (!f.note || (t.note || '').trim().toLowerCase() === (f.note === '-' ? '' : f.note)) && (!f.person || (t.person || '').toLowerCase() === f.person)
     && (!w || [titleOf(t), t.note, t.person, t.tag, cats().get(t.category_id)?.name, String(Math.abs(t.amount))].some(x => x && String(x).toLowerCase().includes(w))));
   const spent = sum(rows.filter(t => t.kind === 'expense'), t => t.amount), got = sum(rows.filter(t => t.kind === 'income'), t => t.amount);
   const days = []; for (const t of rows.slice(0, n)) { if (!days.length || days[days.length - 1][0] !== t.date) days.push([t.date, []]); days[days.length - 1][1].push(t); }
-  const label = { kind: v => v === 'person' ? 'Person' : KINDS[v], category_id: v => cats().get(v)?.name || 'Other', account_id: v => S.accounts.get(v)?.name, from: v => 'From ' + dayName(v), to: v => 'To ' + dayName(v), min: v => 'Over ' + rs(v), max: v => 'Under ' + rs(v), tag: v => 'For ' + v, person: v => v };
+  const label = { kind: v => v === 'person' ? 'Person' : KINDS[v], category_id: v => cats().get(v)?.name || 'Other', account_id: v => S.accounts.get(v)?.name, from: v => 'From ' + dayName(v), to: v => 'To ' + dayName(v), min: v => 'Over ' + rs(v), max: v => 'Under ' + rs(v), tag: v => 'For ' + v, note: v => v === '-' ? 'No note' : `“${v}”`, person: v => v };
   const on = Object.keys(f).filter(k => f[k]);
   return html`<${Top} title="Entries" back=${null}><button class="ib" aria-label="Filter" onClick=${() => openSheet('filter', { value: f, apply: setF })}><${Icon} n="settings-2"/></button><//>
     <input id="search" type="search" aria-label="Search entries" placeholder="Search notes, people, amounts" value=${q} onInput=${e => { setQ(e.target.value); setN(80); }}/>
@@ -93,37 +76,14 @@ export function Entries() {
     ${rows.length > n && html`<button class="btn wide" style="margin-top:16px" onClick=${() => setN(n + 200)}>Show more</button>`}`;
 }
 
-export function Insights() {
-  const now = monthOf(today()), m = A.month || now, cur = m === now, day = cur ? +today().slice(8) : 31;
-  const s = stats(m), p = stats(addMonth(m, -1), day), cap = +prefs().cap || 0;
-  const by = Object.entries(s.byCat).sort((a, b) => b[1] - a[1]), top = Math.max(1, ...by.map(x => x[1]), ...by.map(x => p.byCat[x[0]] || 0));
-  const six = Array.from({ length: 6 }, (_, i) => stats(addMonth(m, i - 5))), hi = Math.max(1, ...six.map(x => x.spent)), diff = r2(s.spent - p.spent), kept = r2(s.income - s.spent - s.debt);
-  const worth = six.map(x => ({ m: x.month, v: memo('w' + x.month, () => worthAt(txns(), x.month)) })), wTop = Math.max(1, ...worth.map(x => Math.abs(x.v))), wNeg = worth.some(x => x.v < 0);
-  const tags = Object.entries(s.byTag).sort((a, b) => b[1] - a[1]), total = s.need + s.want + s.saving + s.debt;
-  const copy = async () => { const t = reviewText(txns(), cats(), m, prefs()); try { if (navigator.share && matchMedia('(pointer:coarse)').matches) await navigator.share({ text: t }); else { await navigator.clipboard.writeText(t); toast('Review copied. Paste it into your chat.'); } } catch (e) { if (e.name !== 'AbortError') toast('Could not copy on this device.'); } };
-  return html`<div class="top"><button class="ib" style="margin-left:-10px" aria-label="Previous month" onClick=${() => set({ month: addMonth(m, -1) })}><${Icon} n="chevron-left"/></button><h1 style="text-align:center">${monthName(m)}</h1><button class="ib" aria-label="Next month" disabled=${cur} style=${cur ? 'opacity:.25' : ''} onClick=${() => set({ month: addMonth(m, 1) })}><${Icon} n="chevron-right"/></button></div>
-  ${!total && !s.income ? html`<div class="empty">No spending saved for ${monthName(m)}.</div>` : html`
-  <p style="font-size:44px;font-weight:750;font-stretch:80%;line-height:1" class="num">${rs(s.spent)}</p>
-  <p class="dim" style="margin-top:4px">spent. ${p.spent > 0 && `That is ${rs(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} than ${cur ? `the first ${day} days of ` : ''}${monthName(addMonth(m, -1), { month: 'long' })}.`}</p>
-  <div class="split" role="img" aria-label=${`Needs ${rs(s.need)}, wants ${rs(s.want)}, savings ${rs(s.saving)}, loan repayment ${rs(s.debt)}`}>${['need', 'want', 'saving', 'debt'].map(k => s[k] > 0 && html`<i class=${k} style=${`flex:${s[k] / total}`}></i>`)}</div>
-  <div class="key">${[['need', 'Needs'], ['want', 'Wants'], ['saving', 'Saved'], ['debt', 'Loan repaid']].filter(([k]) => s[k] > 0 || k === 'need' || k === 'want').map(([k, t]) => html`<div><i class=${k}></i><span>${t}</span><span class="num">${rs(s[k])}</span></div>`)}<div><span></span><span>Income</span><span class="num in">${rs(s.income)}</span></div>${s.income > 0 && html`<div><span></span><span>Kept${cur ? ' so far' : ''}</span><span class=${'num ' + (kept < 0 ? 'bad' : 'in')}>${rs(kept)} (${Math.round(kept / s.income * 100)}%)</span></div>`}</div>
-  ${s.corrections !== 0 && html`<p class="dim small" style="margin-top:12px">Not included: balance corrections of ${rs(s.corrections)}. That is money that moved without a proper entry.</p>`}
-  <div class="cols"><section><h2>Where it went</h2><p class="dim small">The thin line marks ${cur ? 'the same days ' : ''}last month.</p>
-    <div class="bars">${by.map(([id, v]) => { const c = cats().get(id), over = c?.budget && v > c.budget; return html`<button onClick=${() => go('entries', { filter: { kind: 'expense', category_id: id, from: m + '-01', to: `${m}-${daysIn(m)}` } })}><span>${c?.name || 'Other'}${c?.budget ? html`<span class=${over ? 'bad' : 'dim'}> ${over ? 'over' : 'of'} ${rs(c.budget)}</span>` : ''}</span><span class="num">${rs(v)}</span>
-      <span class="track"><i class=${c?.nature === 'need' ? 'need' : 'want'} style=${`width:${v / top * 100}%`}></i>${p.byCat[id] > 0 && html`<u style=${`left:calc(${p.byCat[id] / top * 100}% - 2px)`}></u>`}</span></button>`; })}</div></section>
-  <div><section style="margin-top:28px"><h2>Six months</h2><div class="trend">${six.map(x => html`<button aria-pressed=${x.month === m} aria-label=${`${monthName(x.month)}: ${rs(x.spent)}`} onClick=${() => set({ month: x.month })}><span class="num" style="font-weight:500">${x.spent ? `${(x.spent / 1000).toFixed(x.spent < 9950 ? 1 : 0)}k` : ''}</span><span class="col"><i class="want" style=${`height:${x.want / hi * 135}px`}></i><i class="need" style=${`height:${x.need / hi * 135}px`}></i></span><span>${monthName(x.month, { month: 'short' })}</span></button>`)}</div></section>
-  <section style="margin-top:28px"><h2>What you have, minus what you owe</h2><p class="dim small">All accounts, deposits, cards and loans, at the end of each month.</p><div class="plan">${worth.map(x => html`<div class="wrow"><span>${monthName(x.m, { month: 'short' })}</span><span class=${'pbar' + (wNeg ? ' neg' : '')}><i class=${x.v < 0 ? 'minus' : ''} style=${`width:${Math.abs(x.v) / wTop * (wNeg ? 50 : 100)}%`}></i></span><span class=${'num' + (x.v < 0 ? ' bad' : '')}>${rs(x.v)}</span></div>`)}</div></section>
-  ${tags.length > 0 && html`<section style="margin-top:28px"><h2>By person or vehicle</h2><div class="list">${tags.map(([t, v]) => html`<button style="min-height:48px" onClick=${() => go('entries', { filter: { tag: t, from: m + '-01', to: `${m}-${daysIn(m)}` } })}><span class="grow t">${t}</span><span class="num">${rs(v)}</span></button>`)}</div></section>`}</div></div>
-  <button class="btn wide" style="margin-top:28px" onClick=${copy}><${Icon} n="copy"/>Share monthly review</button>`}`;
-}
-
 export function More() {
   const b = bal(), fl = flagged().length, item = (p, ic, t, s) => html`<button onClick=${() => go(p)}><span class="ci"><${Icon} n=${ic}/></span><span class="grow"><div class="t">${t}</div>${s && html`<div class="s">${s}</div>`}</span><${Icon} n="chevron-right"/></button>`;
   const th = S.meta.theme || 'auto';
   return html`<${Top} title="More" back=${null}/><div class="cols"><div class="list">
     ${fl > 0 && item('check', 'circle-alert', 'Needs checking', `${fl} entries`)}
     ${item('goals', 'target', 'Goals', `${rs(sum(list('goal_entries'), e => e.amount))} set aside`)}
-    ${item('plan', 'trending-up', 'Plan', 'The next 12 months, and can I afford it?')}
+    ${item('plan', 'trending-up', 'Future', 'The next 12 months, and can I afford it?')}
+    ${item('invest', 'gem', 'Invest', 'What could it become?')}
     ${item('bills', 'calendar-clock', 'Bills and planned costs', `${list('recurring').length} set up`)}
     ${item('people', 'users-round', 'People', 'Who owes whom')}
     ${configured && item('shared', 'link-2', 'Shared spending', other() ? `You and ${other()}` : 'Entries marked as shared')}
@@ -164,29 +124,6 @@ export function Bills() {
     <div class="list">${rs_.map(({ r, d }) => html`<div><button class="row grow" onClick=${() => openSheet('bill', r)}><${CatIcon} t=${r}/><span class="grow"><div class="t">${r.name}</div><div class="s">${d ? dayName(d) : ''}, ${{ once: 'once', weekly: 'weekly', monthly: 'monthly', quarterly: 'every 3 months', yearly: 'yearly' }[r.freq]}${r.auto ? ', automatic' : ''}</div></span><span class="num">${rs(r.amount)}</span></button>
       ${d && !self.PREVIEW && html`<button class="ib" aria-label=${'Add ' + r.name + ' to your phone calendar'} onClick=${() => saveFile(`${r.name.replace(/[^\w -]/g, '')}.ics`, ics(r), 'text/calendar')}><${Icon} n="calendar-clock"/></button>`}</div>`)}</div>
     ${rs_.length ? html`<p class="dim small" style="margin-top:14px">Reminders show on the Home screen. For an alert when the app is closed, tap the calendar button and open the file: your phone's calendar will remind you.</p>` : html`<div class="empty">Add rent, insurance or a big cost you know is coming. The app reminds you, or adds the entry by itself.</div>`}`;
-}
-export function Plan() {
-  const p = planData(), [amt, setAmt] = useState(''), [mth, setMth] = useState(p.rows[1].month), a = num(amt), try_ = a > 0 ? withCost(p.rows, a, mth) : null;
-  const rows = try_ || p.rows, low = lowest(rows), top = Math.max(1, p.start, ...rows.map(x => Math.abs(x.end))), neg = rows.some(x => x.end < 0);
-  const say = () => {
-    const bad = try_.find(x => x.end < 0);
-    if (p.short && p.short.month <= (bad?.month || '')) return ['bad', `No. The plan already runs short in ${mon(p.short.month)}, before this cost.`];
-    if (bad) return ['bad', `No. You would be short by ${rs(-low.end)} in ${mon(low.month)}.`];
-    if (low.end < p.spend) return ['', `Only just. You would be down to ${rs(low.end)} in ${mon(low.month)}, which is less than one month of day-to-day spending.`];
-    return ['in', `Yes. Your lowest point would be ${rs(low.end)}, in ${mon(low.month)}.`];
-  };
-  const v = try_ && say(), edit = () => openSheet('plan', { income: p.income, spend: p.spend, recent: p.recent });
-  return html`<${Top} title="Plan"><button class="btn" onClick=${() => openSheet('bill', { freq: 'once', start: null })}><${Icon} n="plus"/>Add cost</button><//>
-    <p style="font-size:22px;line-height:1.25;font-weight:650" class=${p.short ? 'bad' : ''}>${p.short ? `Money runs short in ${mon(p.short.month)}, by ${rs(-p.short.end)}.` : `You stay above zero all year. The lowest point is ${rs(p.low.end)}, in ${mon(p.low.month)}.`}</p>
-    <div class="key" style="margin-top:14px"><div><span></span><span>Usable now</span><span class="num">${rs(p.start)}</span></div><div><span></span><span>In each month</span><span class="num in">${rs(p.income)}</span></div><div><span></span><span>Day-to-day out</span><span class="num">${rs(p.spend)}</span></div></div>
-    <button class="btn" style="margin-top:12px" onClick=${edit}><${Icon} n="pencil"/>Change amounts</button>
-    ${p.real && html`<div class="notice" style="align-items:start"><${Icon} n="circle-alert"/><span><b>Only if you keep to ${rs(p.spend)}.</b> Your recent months were about ${rs(p.usual)}, one-time costs included. At that rate ${p.realShort ? `money runs short in ${mon(p.realShort.month)}` : `your lowest point is ${rs(lowest(p.real).end)}, in ${mon(lowest(p.real).month)}`}.</span></div>`}
-    <section class="afford"><h2>Can I afford it?</h2><div class="two" style="margin-top:10px"><${Field} label="Price"><input id="afford" inputmode="decimal" placeholder="0" value=${amt} onInput=${e => setAmt(e.target.value)}/><//><${Field} label="Month"><select id="affordm" value=${mth} onChange=${e => setMth(e.target.value)}>${p.rows.map(x => html`<option value=${x.month} selected=${x.month === mth}>${monthName(x.month, { month: 'short', year: 'numeric' })}</option>`)}</select><//></div>
-      ${v && html`<p role="status" class=${v[0]} style="margin-top:12px;font-weight:650">${v[1]}</p><button class="btn" style="margin-top:12px" onClick=${() => openSheet('bill', { freq: 'once', amount: a, start: mth === monthOf(today()) ? today() : mth + '-01' })}>Add to plan</button>`}</section>
-    <section><h2>Month by month</h2><p class="dim small">Money you can use at the end of each month${try_ ? ', with this purchase' : ''}.</p>
-      <div class="plan">${rows.map(x => html`<details key=${x.month}><summary><span>${monthName(x.month, { month: 'short', year: '2-digit' })}</span><span class=${'pbar' + (neg ? ' neg' : '')}><i class=${x.end < 0 ? 'minus' : ''} style=${`width:${Math.abs(x.end) / top * (neg ? 50 : 100)}%`}></i></span><span class=${'num' + (x.end < 0 ? ' bad' : '')}>${rs(x.end)}</span></summary>
-        <div class="pd"><div><span>Money in</span><span class="num">${rs(x.income)}</span></div><div><span>Day-to-day</span><span class="num">${rs(-x.spend)}</span></div>${x.items.map(i => html`<div><span>${i.name}</span><span class="num">${rs(i.amount)}</span></div>`)}${try_ && x.month === mth ? html`<div><span>This purchase</span><span class="num">${rs(-a)}</span></div>` : ''}</div></details>`)}</div></section>
-    <p class="dim small" style="margin-top:18px">An estimate, not a promise: it assumes the same income and day-to-day spending every month. ${p.deposits > 0 ? `Deposits of ${rs(p.deposits)} are not counted, because you can't spend them straight away. ` : ''}Tap a month to see what is in it.</p>`;
 }
 export function People() {
   const from = prefs().people_from, ps = people(txns(), from), open = ps.filter(p => Math.abs(p.balance) >= 1), rest = ps.filter(p => Math.abs(p.balance) < 1);

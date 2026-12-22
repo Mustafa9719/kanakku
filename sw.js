@@ -1,9 +1,9 @@
 // Keeps a copy of the app on the device so it opens with no internet.
 // When you change ANY app file, raise VERSION by one. Devices then download the new version.
-const VERSION = 5;
+const VERSION = 6;
 const CACHE = 'kanakku-' + VERSION;
 const FILES = ['./', 'index.html', 'config.js', 'manifest.webmanifest', 'css/app.css', 'icons/k-192.png', 'icons/k-512.png',
-  ...['main', 'ui', 'forms', 'screens', 'store', 'sync', 'logic', 'defaults', 'importer', 'icons', 'lock'].map(f => `js/${f}.js`),
+  ...['main', 'ui', 'forms', 'screens', 'store', 'sync', 'logic', 'defaults', 'importer', 'icons', 'lock', 'data', 'analysis', 'invest', 'history', 'charts', 'insights'].map(f => `js/${f}.js`),
   ...['preact.js', 'dexie.mjs', 'supabase.js', 'sql-wasm.js', 'sql-wasm.wasm', 'anek-latin.woff2', 'anek-rupee.woff2'].map(f => 'vendor/' + f)];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))));

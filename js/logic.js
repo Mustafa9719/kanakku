@@ -129,7 +129,7 @@ export function forecast({ start, income, spend, received = 0, rules, cats, read
       if (r.kind === 'expense' && (isPlan(r) || out_)) v = -r.amount;
       else if (r.kind === 'income' && r.freq === 'once') v = +r.amount;
       else if (r.kind === 'transfer') v = (ready.has(r.to_account_id) ? r.amount : 0) - (ready.has(r.account_id) ? r.amount : 0);
-      if (v) for (const d of dueDates(r, end, has)) if (i === 0 || monthOf(d) === m) items.push({ name: r.name, date: d, amount: v });
+      if (v) for (const d of dueDates(r, end, has)) if (i === 0 || monthOf(d) === m) items.push({ id: r.id, name: r.name, date: d, amount: v, freq: r.freq });
     }
     const inc = i ? income : Math.max(0, income - received), sp = i ? spend : spend * (daysIn(m) - day + 1) / daysIn(m);
     bal = r2(bal + inc - sp + sum(items, x => x.amount));

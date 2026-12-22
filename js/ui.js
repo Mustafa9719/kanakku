@@ -9,7 +9,7 @@ export const Icon = ({ n }) => html`<svg class="i" viewBox="0 0 24 24" aria-hidd
 export function useStore() { const [, f] = useState(0); useEffect(() => subscribe(() => f(x => x + 1)), []); }
 
 // ---- app state that is not data: open sheet, message, page
-export const A = { sheet: null, toast: null, page: 'home', filter: null, month: null };
+export const A = { sheet: null, toast: null, page: 'home', filter: null, month: null, what: {}, calc: {} };
 const subs = new Set(); const ping = () => subs.forEach(f => f());
 export function useApp() { const [, f] = useState(0); useEffect(() => { const g = () => f(x => x + 1); subs.add(g); return () => subs.delete(g); }, []); return A; }
 export const set = o => { Object.assign(A, o); ping(); };
