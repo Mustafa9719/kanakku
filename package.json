@@ -1,0 +1,1 @@
+{"name":"kanakku","private":true,"type":"module","scripts":{"start":"node tests/serve.mjs","test":"node tests/schema.test.mjs && playwright test"},"devDependencies":{"@playwright/test":"^1.66.1","@electric-sql/pglite":"^0.6.4"}}
