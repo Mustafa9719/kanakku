@@ -74,7 +74,7 @@ export function titleOf(t) {
 export function Entry({ t, partner }) {
   const c = cats().get(t.category_id);
   const plus = t.kind === 'income' || t.kind === 'person_in' || ((t.kind === 'adjustment' || t.kind === 'opening') && t.amount > 0);
-  const sub = partner ? [partner, t.cat_label] : [t.kind === 'expense' || t.kind === 'income' ? c?.name || 'Other' : KINDS[t.kind], t.kind === 'transfer' && t.note ? `${accName(t.account_id)} to ${accName(t.to_account_id)}` : t.kind !== 'settle' && accName(t.account_id), t.tag && 'for ' + t.tag, t.shared && 'shared'];
+  const sub = partner ? [partner, t.cat_label] : [t.kind === 'expense' || t.kind === 'income' ? t.note && (c?.name || 'Other') : KINDS[t.kind], t.kind === 'transfer' && t.note ? `${accName(t.account_id)} to ${accName(t.to_account_id)}` : t.kind !== 'settle' && accName(t.account_id), t.tag && 'for ' + t.tag, t.shared && 'shared'];
   const body = html`<${CatIcon} t=${partner ? { ...t, category_id: t.category_id } : t}/><span class="grow"><div class="t">${partner ? t.note || t.cat_label || KINDS[t.kind] : titleOf(t)}</div><div class="s">${sub.filter(Boolean).join(', ')}</div></span>
     ${t.flag && !partner && html`<span style="color:var(--orange)" title="Needs checking"><${Icon} n="circle-alert"/></span>`}
     <span class=${'num' + (plus ? ' in' : '')}>${plus ? '+' : ''}${rs(Math.abs(t.amount), true)}</span>`;

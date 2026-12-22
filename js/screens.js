@@ -15,7 +15,7 @@ export const flagged = () => txns().filter(t => t.flag);
 const SYNC = { off: ['cloud-off', 'This device only'], signedout: ['cloud-off', 'Not signed in'], idle: ['cloud', 'Synced'], syncing: ['refresh-cw', 'Syncing'], offline: ['cloud-off', 'Offline'], error: ['cloud-alert', 'Sync problem'] };
 export function SyncButton() {
   const s = S.sync, [ic, tx] = SYNC[s.state] || SYNC.off;
-  return html`<button class="row" style="min-height:44px;gap:7px;font-size:15px" onClick=${() => go('sync')}><${Icon} n=${ic}/>${s.pending && s.state !== 'off' && s.state !== 'syncing' ? `${s.pending} waiting` : tx}</button>`;
+  return html`<button class="row" style="min-height:44px;gap:7px;font-size:15px" onClick=${() => go('sync')}><${Icon} n=${ic}/>${s.state === 'signedout' ? 'Sign in to sync' : s.pending && s.state !== 'off' && s.state !== 'syncing' ? `${s.pending} waiting` : tx}</button>`;
 }
 
 /** Everything the Plan page works from. */
