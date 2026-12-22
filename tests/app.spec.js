@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import fs from 'fs';
+import { server, U1, U2 } from './fake-supabase.js';
 
 const add = async (page, amount, cat, note) => {
   await page.getByRole('button', { name: 'Add', exact: true }).click();
@@ -82,35 +83,14 @@ test('opens and saves with no internet', async ({ browser }) => {
   await expect(page.getByRole('button', { name: /Offline tea/ })).toBeVisible(); await c.close();
 });
 
-// ---- sync, against a small in-memory copy of the server rules in schema.sql
-function server() {
-  const T = {}, members = [{ user_id: 'u1', name: 'One' }, { user_id: 'u2', name: 'Two' }]; let clock = Date.now(); const st = { down: false, T };
-  st.attach = async ctx => {
-    await ctx.route('**/config.js', r => r.fulfill({ contentType: 'text/javascript', body: `export const SUPABASE_URL='https://demo.supabase.co';export const SUPABASE_KEY='test';` }));
-    await ctx.route('https://demo.supabase.co/**', async r => {
-      const q = r.request(), u = new URL(q.url()), h = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*, authorization', 'access-control-allow-methods': '*' };
-      const json = (b, s = 200) => r.fulfill({ status: s, headers: h, contentType: 'application/json', body: JSON.stringify(b) });
-      if (st.down) return r.abort(); if (q.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: h });
-      if (u.pathname.includes('/auth/')) { if (u.pathname.endsWith('logout')) return json({}); const b = q.postDataJSON(); if (b.password !== 'pw') return json({ error_code: 'invalid_credentials', msg: 'Invalid login credentials' }, 400);
-        const id = b.email.slice(0, 2); return json({ access_token: 'token-' + id, token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, refresh_token: 'r', user: { id, email: b.email, aud: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '2026-01-01' } }); }
-      const me = q.headers().authorization?.slice(-2), t = u.pathname.split('/').pop(); if (t === 'members') return json(members);
-      const tab = (T[t] ||= new Map());
-      if (q.method() === 'POST') { for (const n of q.postDataJSON()) { if (n.user_id !== me) return json({ code: '42501', message: 'rls' }, 403); const k = me + '|' + n.id, o = tab.get(k); if (o && Date.parse(n.edited_at) < Date.parse(o.edited_at)) continue; tab.set(k, { ...o, ...n, updated_at: new Date(clock = Math.max(clock + 1, Date.now())).toISOString() }); } return r.fulfill({ status: 201, headers: h }); }
-      let rows = [...tab.values()].filter(x => x.user_id === me || (t === 'transactions' && x.shared));
-      for (const [k, v] of u.searchParams) { const [op, ...z] = v.split('.'), val = z.join('.'); if (op === 'eq') rows = rows.filter(x => String(x[k]) === val); if (op === 'neq') rows = rows.filter(x => String(x[k]) !== val); if (op === 'gte') rows = rows.filter(x => Date.parse(x[k]) >= Date.parse(val)); if (op === 'is') rows = rows.filter(x => x[k] == null); }
-      rows.sort((a, b) => a.updated_at.localeCompare(b.updated_at) || a.id.localeCompare(b.id));
-      const off = +u.searchParams.get('offset') || 0; return json(rows.slice(off, off + Math.min(1000, +u.searchParams.get('limit') || 1000)));
-    });
-  };
-  return st;
-}
+// ---- sync, against the real schema.sql in an in-memory PostgreSQL
 const device = async (browser, s, email) => { const c = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 400, height: 850 } }); await s.attach(c); const p = await c.newPage(); p.ctx = c; p.on('pageerror', e => { throw e; });
   await p.goto('http://localhost:4173/#sync'); await p.fill('#email', email); await p.fill('#password', 'pw'); await p.getByRole('button', { name: 'Sign in' }).click(); await now(p); return p; };
 const now = async p => { await expect(p.getByRole('dialog')).toHaveCount(0); await p.waitForTimeout(250); await p.goto('http://localhost:4173/#sync'); await expect(p.getByRole('button', { name: 'Sync now' })).toBeEnabled(); await p.waitForTimeout(300); await p.getByRole('button', { name: 'Sync now' }).click(); await expect(p.locator('.notice')).toContainText('Last synced', { timeout: 10000 }); await p.waitForTimeout(200); };
 const home = async p => { await p.waitForTimeout(250); await p.goto('http://localhost:4173/#home'); };
 
 test('two devices sync; offline edits; newest wins; delete; partner privacy', async ({ browser }) => {
-  const s = server(), a = await device(browser, s, 'u1@x.com'), b = await device(browser, s, 'u1@x.com'), w = await device(browser, s, 'u2@x.com');
+  const s = await server(), a = await device(browser, s, 'u1@x.com'), b = await device(browser, s, 'u1@x.com'), w = await device(browser, s, 'u2@x.com');
   await home(a); await add(a, 111, 'Groceries', 'From phone'); await now(a); await now(b); await home(b); await expect(b.getByRole('button', { name: /From phone/ })).toBeVisible();
   // A edits offline first, B edits later and syncs first: B's later edit must survive on both
   await a.ctx.setOffline(true); await home(a); await a.getByRole('button', { name: /From phone/ }).click(); await a.fill('#amount', '222'); await a.getByRole('button', { name: 'Save entry' }).click(); await expect(a.locator('.hero')).toContainText('1 waiting');
@@ -123,21 +103,26 @@ test('two devices sync; offline edits; newest wins; delete; partner privacy', as
   await home(a); await a.getByRole('button', { name: /From phone/ }).click(); await a.getByRole('button', { name: 'Delete entry' }).click(); await now(a); await now(b); await home(b); await expect(b.getByRole('button', { name: /From phone/ })).toHaveCount(0);
   // server failure keeps entries safe and says so
   s.down = true; await home(a); await add(a, 5, 'Groceries', 'Kept'); await a.goto('http://localhost:4173/#sync'); await expect(a.locator('.notice')).toContainText('safe on this device', { timeout: 15000 });
-  s.down = false; await now(a); expect([...s.T.transactions.values()].some(t => t.note === 'Kept')).toBe(true);
+  s.down = false; await now(a); expect((await s.sql(`select 1 from transactions where note='Kept'`)).length).toBe(1);
   // another person cannot sign in over these entries
   await a.getByRole('button', { name: 'Sign out' }).click(); await a.fill('#email', 'u2@x.com'); await a.fill('#password', 'pw'); await a.getByRole('button', { name: 'Sign in' }).click(); await expect(a.getByRole('alert')).toContainText('Erase this device first');
 });
 
 const MM = process.env.MM, OLD = process.env.MM_OLD, SETUP = process.env.SETUP;
 test('import a real Money Manager backup, sync it, import again', async ({ browser }) => {
-  test.skip(!MM, 'set MM=path to a .mmbak file'); const s = server(), p = await device(browser, s, 'u1@x.com');
+  test.skip(!MM, 'set MM=path to a .mmbak file'); const s = await server(), p = await device(browser, s, 'u1@x.com');
   await p.goto('http://localhost:4173/#import'); if (SETUP) { await p.setInputFiles('#setupfile', SETUP); await expect(p.getByText('Setup file added').first()).toBeVisible(); }
   const run = async f => { await p.goto('http://localhost:4173/#home'); await p.goto('http://localhost:4173/#import'); await p.setInputFiles('#mmfile', { name: 'x.mmbak', mimeType: 'application/octet-stream', buffer: fs.readFileSync(f) }); await expect(p.getByText('Check before importing')).toBeVisible({ timeout: 15000 }); };
   await run(OLD || MM); await p.click('#doimport'); await expect(p.getByText('entries imported')).toBeVisible({ timeout: 15000 });
   if (OLD) { await run(MM); await expect(p.locator('.list').first()).toContainText('New entries1'); await p.click('#doimport'); await expect(p.getByText('1 entries imported')).toBeVisible(); }
   await run(MM); await expect(p.getByText('Nothing new to import.')).toBeVisible(); await now(p);
   const q = await device(browser, s, 'u1@x.com'); await q.goto('http://localhost:4173/#accounts'); await p.goto('http://localhost:4173/#accounts');
-  expect(await q.locator('main').innerText()).toBe(await p.locator('main').innerText()); console.log((await q.locator('main').innerText()).replace(/\n+/g, ' ').slice(0, 700));
+  expect(await q.locator('main').innerText()).toBe(await p.locator('main').innerText()); 
+  // The database's own sums (SQL views) must equal the app's sums (JavaScript), account by account and month by month
+  const app = await q.evaluate(async () => { const st = await import('/js/store.js'), l = await import('/js/logic.js'); const b = l.balances(st.txns());
+    return { bal: Object.fromEntries(st.accounts().map(a => [a.id, b[a.id] || 0])), months: Object.fromEntries(['2026-06', '2026-10', '2026-11', '2026-12'].map(m => { const x = l.monthStats(st.txns(), st.cats(), m); return [m, [x.spent, x.need, x.capped]]; })) }; });
+  for (const v of await s.sql('select account_id, balance::float b from v_balances')) expect(v.b, v.account_id).toBeCloseTo(app.bal[v.account_id], 2);
+  for (const v of await s.sql(`select to_char(month,'YYYY-MM') m, spent::float s, needs::float n, inside_limit::float c from v_monthly`)) if (app.months[v.m]) expect([v.s, v.n, v.c]).toEqual(app.months[v.m]);
 });
 
 test('plan: big costs, can I afford it, limit left alone', async ({ page }) => {
@@ -163,6 +148,116 @@ test('correct one, change all alike; half-typed entry comes back', async ({ page
 });
 test('bills still due are kept aside from the daily amount', async ({ page }) => {
   await page.clock.setFixedTime(new Date(2026, 11, 22, 10)); await page.goto('/'); await page.getByRole('button', { name: 'Set a monthly limit' }).click(); await page.fill('#amount', '40000'); await page.getByRole('button', { name: 'Save limit' }).click(); await page.waitForTimeout(250);
-  await page.goto('/#bills'); await page.getByRole('button', { name: 'New', exact: true }).click(); await page.fill('#bname', 'Parents'); await page.fill('#bamount', '10000'); await page.selectOption('#bcat', 'parents'); await page.fill('#bdate', '2026-12-28'); await page.getByRole('button', { name: 'Save', exact: true }).click(); await page.waitForTimeout(250);
+  await page.goto('/#bills'); await page.getByRole('button', { name: 'New', exact: true }).click(); await page.fill('#bname', 'Course fee'); await page.fill('#bamount', '10000'); await page.selectOption('#bcat', 'education'); await page.fill('#bdate', '2026-12-28'); await page.getByRole('button', { name: 'Save', exact: true }).click(); await page.waitForTimeout(250);
   await page.goto('/#home'); await expect(page.locator('.hero')).toContainText('₹3,000 a day for 10 more days'); await expect(page.locator('.hero')).toContainText('₹10,000 of this is for bills still due');
+});
+
+const st = p => ({
+  act: (seed, n) => p.evaluate(async ([seed, n]) => {               // n random things a person might do
+    const { S, save, uid, txns, putRaw } = await import('/js/store.js'); let x = seed; const rnd = k => (x = x * 48271 % 2147483647) % k;
+    for (let i = 0; i < n; i++) {
+      const mine = [...S.transactions.values()].sort((a, b) => a.id < b.id ? -1 : 1), t = mine.length && mine[rnd(mine.length)], what = rnd(10);
+      if (!t || what < 4) await save({ transactions: { id: uid(), kind: 'expense', amount: 1 + rnd(900), date: '2026-12-' + String(1 + rnd(28)).padStart(2, '0'), account_id: 'cash', to_account_id: null, category_id: 'groceries', person: null, tag: null, note: 'n' + rnd(1e6), shared: rnd(3) === 0, flag: null, src: null } });
+      else if (what < 7) await save({ transactions: { id: t.id, amount: 1 + rnd(900), note: 'e' + rnd(1e6) } });
+      else if (what < 8) await save({ transactions: { id: t.id, shared: !t.shared } });
+      else if (what < 9) await save({ transactions: { id: t.id, deleted_at: t.deleted_at ? null : new Date().toISOString() } });
+      else await save({ goals: { id: 'g' + rnd(3), name: 'G' + rnd(99), target: rnd(9999), by_date: null, sort: 0 } });
+    }
+  }, [seed, n]),
+  sync: () => p.evaluate(async () => { const y = await import('/js/sync.js'); await y.sync(true); }),
+  settle: () => p.evaluate(async () => { const y = await import('/js/sync.js'), { S } = await import('/js/store.js'); for (let i = 0; i < 40; i++) { await y.sync(true); await new Promise(r => setTimeout(r, 120)); if (S.sync.state === 'idle' && !S.sync.pending) return; } throw new Error('never settled: ' + JSON.stringify(S.sync)); }),
+  view: () => p.evaluate(async () => { const { S } = await import('/js/store.js'), k = r => [r.id, +r.amount, r.note, r.shared, !!r.deleted_at, r.edited_at && Date.parse(r.edited_at)].join('|');
+    const own = [...S.transactions.values()].map(k).sort(), goals = [...S.goals.values()].map(g => [g.id, g.name, +g.target].join('|')).sort();
+    const disk = await new Promise(ok => { const o = indexedDB.open('kanakku'); o.onsuccess = () => { const q = o.result.transaction('transactions').objectStore('transactions').getAll(); q.onsuccess = () => ok(q.result.map(k).sort()); }; });
+    return { own, goals, disk, partner: S.partner.map(r => [r.id, +r.amount, r.note].join('|')).sort() }; }),
+});
+for (const seed of (process.env.SEEDS || "11,222,3333").split(",").map(Number)) test(`storm: two people, four devices, bad network, wrong clocks (${seed})`, async ({ browser }) => {
+  test.setTimeout(180000); const s = await server(); s.lag = 25;
+  const make = async (email, skew) => { const c = await browser.newContext({ serviceWorkers: 'block' }); await s.attach(c);
+    await c.addInitScript(m => { const D = Date; self.Date = class extends D { constructor(...a) { a.length ? super(...a) : super(D.now() + m); } static now() { return D.now() + m; } }; }, skew * 60000);
+    const p = await c.newPage(); p.ctx = c; p.on('pageerror', e => { throw e; }); await p.goto('http://localhost:4173/#sync'); await p.fill('#email', email); await p.fill('#password', 'pw'); await p.getByRole('button', { name: 'Sign in' }).click(); await expect(p.locator('.notice')).toContainText('Last synced', { timeout: 20000 }); return p; };
+  const D = [await make('u1@x.com', 0), await make('u1@x.com', -12), await make('u2@x.com', 25), await make('u2@x.com', 0)], X = D.map(st);
+  let r = seed; const rnd = k => (r = r * 16807 % 2147483647) % k;
+  s.loseReply = .12;
+  for (let round = 0; round < 14; round++) {
+    for (const p of D) await p.ctx.setOffline(rnd(4) === 0);
+    await Promise.all(X.map((x, i) => (async () => { await x.act(1 + rnd(1e6), rnd(6)); if (i % 2) await x.sync(); await x.act(1 + rnd(1e6), rnd(4)); })()));
+    if (rnd(5) === 0) { s.down = true; await Promise.all(X.map(x => x.sync())); s.down = false; }
+    await Promise.all(X.map(x => x.sync()));
+  }
+  s.loseReply = 0; for (const p of D) await p.ctx.setOffline(false);
+  for (let i = 0; i < 2; i++) await Promise.all(X.map(x => x.settle()));
+  const V = await Promise.all(X.map(x => x.view()));
+  const db = async u => (await s.sql(`select * from transactions where user_id=$1`, [u])).map(t => [t.id, +t.amount, t.note, t.shared, !!t.deleted_at, new Date(t.edited_at).getTime()].join('|')).sort();
+  const [d1, d2] = [await db(U1), await db(U2)];
+  expect(d1.length).toBeGreaterThan(15);
+  expect(V[0].own).toEqual(d1); expect(V[1].own).toEqual(d1); expect(V[2].own).toEqual(d2); expect(V[3].own).toEqual(d2);           // every device = the database
+  V.forEach(v => expect(v.disk).toEqual(v.own));                                                                                    // and what is on screen = what is on disk
+  expect(V[0].goals).toEqual(V[1].goals); expect(V[2].goals).toEqual(V[3].goals);
+  const shared = d => d.filter(x => x.includes('|true|false|')).map(x => x.split('|').slice(0, 3).join('|')).sort();
+  expect(V[0].partner).toEqual(shared(d2)); expect(V[3].partner).toEqual(shared(d1));                                                // each sees exactly what the other shares
+  console.log(`seed ${seed}: ${d1.length}+${d2.length} entries, ${s.calls} requests, history`, JSON.stringify(await s.sql('select why, count(*)::int n from entry_history group by 1')));
+});
+test('first download is complete even while another device keeps saving', async ({ browser }) => {
+  test.setTimeout(90000); const s = await server();
+  await s.sql(`insert into transactions (user_id,id,kind,amount,date,edited_at) select '${U1}','b'||g,'expense',g,'2026-11-01',now() from generate_series(1,1700) g`);
+  const c = await browser.newContext({ serviceWorkers: 'block' }); await s.attach(c); const p = await c.newPage(); s.lag = 60; let on = true, n = 0;
+  const busy = (async () => { while (on) { await s.sql(`update transactions set note='x${n}', edited_at=now() where id = 'b${1 + n++ * 37 % 1700}'`); await new Promise(r => setTimeout(r, 2)); } })();
+  await p.goto('http://localhost:4173/#sync'); await p.fill('#email', 'u1@x.com'); await p.fill('#password', 'pw'); await p.getByRole('button', { name: 'Sign in' }).click(); await expect(p.locator('.notice')).toContainText('Last synced', { timeout: 30000 });
+  on = false; await busy; expect(await p.evaluate(async () => (await import('/js/store.js')).S.transactions.size)).toBe(1700); console.log('changes during download:', n);
+});
+test('one bad entry never blocks the others; idle devices ask one small question', async ({ browser }) => {
+  const s = await server(), p = await device(browser, s, 'u1@x.com');
+  await p.evaluate(async () => { const { save, uid } = await import('/js/store.js'); const b = { kind: 'expense', date: '2026-12-01', account_id: 'cash', to_account_id: null, category_id: 'other', person: null, tag: null, shared: false, flag: null, src: null };
+    await save({ transactions: [{ ...b, id: 'ok1', amount: 5, note: 'fine' }, { ...b, id: 'bad', amount: 7, note: 'x'.repeat(2000) }, { ...b, id: 'ok2', amount: 6, note: 'fine' }] }); });
+  await p.waitForTimeout(1500); expect((await s.sql(`select id from transactions order by id`)).map(r => r.id)).toEqual(['ok1', 'ok2']);
+  await p.goto('http://localhost:4173/#sync'); await expect(p.getByText('1 item could not be uploaded')).toBeVisible();
+  await p.evaluate(async () => { const { save } = await import('/js/store.js'); await save({ transactions: { id: 'bad', note: 'short' } }); });
+  await p.waitForTimeout(1500); expect((await s.sql(`select 1 from transactions`)).length).toBe(3);
+  await p.evaluate(async () => { const y = await import('/js/sync.js'); await y.sync(); await y.sync(); }); await p.waitForTimeout(500); const before = s.calls; await p.evaluate(async () => { const y = await import('/js/sync.js'); await y.sync(); }); expect(s.calls - before).toBe(1);
+});
+test('works with the older database until it is updated, and the update keeps data', async ({ browser }) => {
+  test.skip(!process.env.OLD_SCHEMA, 'set OLD_SCHEMA'); const s = await server({ schema: fs.readFileSync(process.env.OLD_SCHEMA, 'utf8') }), p = await device(browser, s, 'u1@x.com');
+  await home(p); await add(p, 42, 'Groceries', 'Before'); await now(p); expect((await s.sql(`select 1 from transactions where note='Before'`)).length).toBe(1);
+  await s.pg.exec(fs.readFileSync('supabase/schema.sql', 'utf8')); await home(p); await add(p, 43, 'Groceries', 'After'); await now(p);
+  expect((await s.sql(`select note from transactions order by amount`)).map(r => r.note)).toEqual(['Before', 'After']);
+});
+test('restoring a backup keeps imported entries linked to Money Manager', async ({ page }) => {
+  await page.goto('/'); await page.waitForSelector('.hero'); expect(await page.evaluate(async () => { const { putRaw, backup, restore, S } = await import('/js/store.js'); await putRaw('transactions', [{ id: 'mm:1', kind: 'expense', amount: 5, date: '2026-12-01', account_id: 'cash', category_id: 'other', note: 'a', shared: false, src: 'mm', edited_at: '2026-12-01T00:00:00.000Z', deleted_at: null, dirty: 1 }]); const b = backup(); S.transactions.delete('mm:1'); await restore(b); return S.transactions.get('mm:1').src; })).toBe('mm');
+});
+test('missing money becomes Untracked spending; same entry twice is noticed', async ({ page }) => {
+  await page.goto('/'); await page.waitForSelector('.hero'); await page.evaluate(async () => { const { save, uid } = await import('/js/store.js'); await save({ transactions: { id: uid(), kind: 'opening', amount: 1000, date: '2026-01-01', account_id: 'bank', to_account_id: null, category_id: null, person: null, tag: null, note: null, shared: false, flag: null, src: null } }); });
+  await page.goto('/#accounts'); await page.getByRole('button', { name: /Bank account/ }).click(); await page.fill('#bal', '850'); await expect(page.getByText('₹150 is missing')).toBeVisible(); await page.getByRole('button', { name: 'Save account' }).click(); await page.waitForTimeout(300);
+  await page.goto('/#home'); await expect(page.locator('.hero .big')).toHaveText('₹150'); await expect(page.getByRole('button', { name: /Untracked/ })).toBeVisible();
+  await add(page, 60, 'Groceries', 'Milk'); await page.getByRole('button', { name: 'Add', exact: true }).click(); await page.fill('#amount', '60'); await page.getByRole('button', { name: 'Groceries', exact: true }).click(); await expect(page.getByText('You already have ₹60 for Milk')).toBeVisible();
+});
+test('both people add the same shared bill; an open entry changed elsewhere is noticed', async ({ browser }) => {
+  const s = await server(), a = await device(browser, s, 'u1@x.com'), a2 = await device(browser, s, 'u1@x.com'), w = await device(browser, s, 'u2@x.com');
+  await home(a); await a.getByRole('button', { name: 'Add', exact: true }).click(); await a.fill('#amount', '900'); await a.fill('#note', 'Gas'); await a.getByRole('button', { name: 'Groceries', exact: true }).click(); await a.locator('#shared').check(); await a.getByRole('button', { name: 'Save entry' }).click();
+  await home(w); await expect(w.getByRole('button', { name: /Latest|All entries/ })).toBeVisible({ timeout: 20000 }); await expect(w.getByText('Gas')).toBeVisible({ timeout: 20000 });      // arrives by itself, nobody pressed Sync
+  await w.getByRole('button', { name: 'Add', exact: true }).click(); await w.fill('#amount', '900'); await w.getByRole('button', { name: 'Groceries', exact: true }).click(); await w.locator('#shared').check(); await expect(w.getByText('One already added ₹900 for Gas')).toBeVisible();
+  await now(a2); await home(a2); await a2.getByRole('button', { name: /Gas/ }).click(); await a2.fill('#amount', '905');
+  await a.getByRole('button', { name: /Gas/ }).click(); await a.fill('#amount', '950'); await a.getByRole('button', { name: 'Save entry' }).click(); await now(a); await a2.evaluate(async () => { const y = await import('/js/sync.js'); await y.sync(true); });
+  await a2.getByRole('button', { name: 'Save entry' }).click(); await expect(a2.getByRole('alert')).toContainText('changed on another device (now ₹950)'); await a2.getByRole('button', { name: 'Save entry' }).click(); await now(a2); await now(a);
+  expect((await s.sql(`select amount::float a from transactions where note='Gas' and user_id='${U1}'`))[0].a).toBe(905); expect((await s.sql(`select count(*)::int n from entry_history`))[0].n).toBe(2);
+});
+test('new default categories arrive; the ones you changed stay yours', async ({ page }) => {
+  await page.goto('/'); await page.waitForSelector('.hero'); await page.evaluate(async () => { const { S, putRaw, save } = await import('/js/store.js'); const old = { ...S.categories.get('parents'), outside_cap: false }; await putRaw('categories', [old]); await save({ categories: { id: 'fuel', name: 'My fuel' } });
+    await new Promise(ok => { const o = indexedDB.open('kanakku'); o.onsuccess = () => { const t = o.result.transaction('categories', 'readwrite'); t.objectStore('categories').delete('festivals'); t.oncomplete = () => { o.result.close(); ok(); }; }; }); });
+  await page.reload(); await page.waitForSelector('.hero'); expect(await page.evaluate(async () => { const { S } = await import('/js/store.js'); return [S.categories.get('parents').outside_cap, S.categories.get('fuel').name, S.categories.get('festivals')?.name]; })).toEqual([true, 'My fuel', 'Festivals']);
+});
+test('import: paid bills are not counted twice, and a wrong file deletes nothing', async ({ page }) => {
+  await page.goto('/'); const out = await page.evaluate(async () => {
+    const { transform, plan } = await import('/js/importer.js'), raw = rows => ({ version: 5, accounts: [{ uid: 'a', name: 'Bank', grp: '1', sort: 0 }], groups: [], cats: [], rows: rows.map((r, i) => ({ uid: 'x' + i, date: '2026-12-03', type: '1', amount: 10 + i, acc: 'a', note: 'n' + i, utime: 1, ...r })) });
+    const many = Array.from({ length: 60 }, () => ({})), first = transform(raw([...many, { uid: 'rent', amount: 9000, note: 'Rent', date: '2026-12-04' }])), have = new Map(first.txns.filter(t => t.id !== 'mm:rent').map(t => [t.id, t]));
+    have.set('r:b:2026-12-02', { id: 'r:b:2026-12-02', kind: 'expense', amount: 9000, date: '2026-12-02', src: null, deleted_at: null, edited_at: '2026-12-02T00:00:00Z' });
+    const a = plan(first, have, 0), b = plan(transform(raw([{ uid: 'other', note: 'someone else' }])), have, 0);
+    return [a.add.length, a.twins, b.remove.length, b.missing]; });
+  expect(out).toEqual([0, 1, 0, 60]);
+});
+test('stays quick with 12,000 entries (about 7 years)', async ({ page }) => {
+  await page.goto('/'); await page.waitForSelector('.hero'); await page.evaluate(async () => { const { putRaw } = await import('/js/store.js'); const c = ['groceries', 'fuel', 'snacks', 'rent', 'medical']; await putRaw('transactions', Array.from({ length: 12000 }, (_, i) => { const d = new Date(2026, 11, 22 - i / 5); return { id: 'p' + i, kind: 'expense', amount: 10 + i % 700, date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, account_id: 'cash', category_id: c[i % 5], note: 'Shop ' + i % 90, shared: false, flag: null, src: null, edited_at: d.toISOString(), deleted_at: null, dirty: 0 }; })); });
+  const t0 = Date.now(); await page.reload(); await page.waitForSelector('.hero .big'); const open = Date.now() - t0;
+  const t1 = Date.now(); await add(page, 5, 'Groceries'); const save = Date.now() - t1; const t2 = Date.now(); await page.getByRole('button', { name: 'Insights' }).click(); await page.waitForSelector('.trend'); const ins = Date.now() - t2;
+  console.log(`open ${open} ms, add an entry ${save} ms, insights ${ins} ms`); expect(open).toBeLessThan(4000); expect(save).toBeLessThan(4000);
 });

@@ -1,7 +1,7 @@
 // Money Manager backup (.mmbak = SQLite file) -> Kanakku entries. A small ETL pipeline:
 // extract() reads the file, transform() maps every entry, plan() compares with what you already have.
 import { RULES, OLD, CATEGORIES } from './defaults.js';
-import { r2, addDays, monthOf } from './logic.js';
+import { r2, addDays, monthOf, daysApart } from './logic.js';
 
 const clean = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 const bare = s => clean(s).replace(/^[^\p{L}\p{N}]+/u, '');
@@ -95,8 +95,10 @@ export function transform(raw, setup = {}, learned = new Map()) {
 const FIELDS = ['kind', 'amount', 'date', 'account_id', 'to_account_id', 'category_id', 'person', 'tag', 'note', 'flag'];
 /** Compare with existing entries. Entries you edited in the app are never overwritten by an older backup. */
 export function plan(out, existing, lastVersion = 0) {
-  const res = { add: [], change: [], remove: [], same: 0, kept: 0, twins: 0, older: out.version < lastVersion, months: new Set() };
+  const res = { add: [], change: [], remove: [], same: 0, kept: 0, twins: 0, missing: 0, older: out.version < lastVersion, months: new Set() };
   const ids = new Set(out.txns.map(t => t.id));
+  // Bills you marked Paid here: the same payment in Money Manager may carry a date some days away
+  const paid = [...existing.values()].filter(t => !t.deleted_at && !t.src && /^[rp]:/.test(t.id));
   const mine = new Map();                               // entries typed in this app, to avoid double counting
   for (const t of existing.values()) if (!t.deleted_at && !t.src) {
     const k = [t.kind, t.date, r2(t.amount)].join('|'); mine.set(k, (mine.get(k) || 0) + 1);
@@ -106,6 +108,8 @@ export function plan(out, existing, lastVersion = 0) {
     const e = existing.get(t.id);
     if (!e) {
       const k = [t.kind, t.date, t.amount].join('|');
+      const b = paid.findIndex(p => p.kind === t.kind && r2(p.amount) === t.amount && daysApart(p.date, t.date) <= 7);
+      if (b >= 0) { const [p] = paid.splice(b, 1), pk = [p.kind, p.date, r2(p.amount)].join('|'); mine.set(pk, (mine.get(pk) || 1) - 1); res.twins++; continue; }
       if (mine.get(k)) { mine.set(k, mine.get(k) - 1); res.twins++; continue; }
       res.add.push(t);
     } else if (e.src !== 'mm') res.kept++;
@@ -116,6 +120,8 @@ export function plan(out, existing, lastVersion = 0) {
   // Deleted in Money Manager since the last import, and never edited here
   if (!res.older) for (const e of existing.values())
     if (e.src === 'mm' && !e.deleted_at && !ids.has(e.id)) res.remove.push(e);
+  // Many entries gone at once means another person's file or a fresh app, not deletions: keep them
+  if (res.remove.length > Math.max(20, out.txns.length * .1)) { res.missing = res.remove.length; res.remove = []; }
   for (const l of [res.add, res.change]) for (const t of l) delete t.guess;
   return res;
 }

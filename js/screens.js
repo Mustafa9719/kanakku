@@ -1,6 +1,6 @@
 import { html, useState, useEffect, num, A, Icon, Top, Tabs, Switch, Field, Entry, CatIcon, openSheet, set, go, toast, fail, saveFile, titleOf } from './ui.js';
-import { S, txns, cats, accounts, list, prefs, save, putRaw, done, setMeta, memo, fromRule, backup, restore, csv, eraseDevice, uid } from './store.js';
-import { rs, sum, today, monthOf, monthName, addMonth, daysIn, dayName, monthStats, balances, people, goalStats, dueDates, nextDate, reviewText, addDays, r2, KINDS, forecast, lowest, withCost, median, isPlan } from './logic.js';
+import { S, TABLES, txns, cats, accounts, list, prefs, save, putRaw, done, setMeta, memo, fromRule, backup, restore, csv, eraseDevice, uid } from './store.js';
+import { rs, sum, today, monthOf, monthName, addMonth, daysIn, dayName, monthStats, balances, people, goalStats, dueDates, nextDate, reviewText, addDays, r2, KINDS, forecast, lowest, withCost, median, isPlan, twin, worthAt } from './logic.js';
 import { ACCOUNT_TYPES, READY } from './defaults.js';
 import { configured, signIn, signOut, sync } from './sync.js';
 import { setPin, checkPin, bioPossible, bioAdd } from './lock.js';
@@ -40,8 +40,11 @@ export function Home() {
   const over = Object.entries(s.byCat).map(([id, v]) => ({ c: cats().get(id), v })).filter(x => x.c?.budget && x.v >= x.c.budget * .9), pl = list('recurring').length ? planData() : null;
   const stale = ['off', 'signedout'].includes(S.sync.state) && txns().length > 20 && (!S.meta.backed || S.meta.backed < addDays(today(), -30)) && !self.PREVIEW;
   const b = bal(), ready = sum(accounts().filter(a => READY.includes(a.type)), a => b[a.id]);
-  const pay = async (d, skip) => {
-    const row = fromRule(d.r, d.date);
+  const need = median([-1, -2, -3].map(i => stats(addMonth(m, i))).filter(x => x.need > 0).map(x => x.need)), partner = other() || 'Partner';
+  const latest = [...recent.map(t => ({ t })), ...S.partner.filter(t => t.date <= today()).map(t => ({ t, p: partner }))].sort((a, b) => b.t.date.localeCompare(a.t.date) || Date.parse(b.t.edited_at) - Date.parse(a.t.edited_at)).slice(0, 6);
+  const pay = async (d, skip, sure) => {
+    const row = fromRule(d.r, d.date), old = !skip && !sure && twin(row, txns(), 7);
+    if (old) return toast(`${rs(old.amount)} is already saved on ${dayName(old.date)}`, 'Add anyway', () => pay(d, false, true));
     try { await save({ transactions: { ...row, date: skip ? d.date : (d.date > today() ? today() : d.date), deleted_at: skip ? new Date().toISOString() : null } }); toast(skip ? `${d.r.name} skipped this time` : `${d.r.name}: ${rs(d.r.amount)} saved`, skip ? 'Undo' : 'Change amount', () => skip ? save({ transactions: { id: row.id, deleted_at: null } }).then(() => openSheet('entry', S.transactions.get(row.id))).catch(fail) : openSheet('entry', S.transactions.get(row.id))); } catch (e) { fail(e); }
   };
   return html`<div class=${'hero' + (cap && left < 0 ? ' over' : '')}><div class="top"><h1>${monthName(m)}</h1><${SyncButton}/></div>
@@ -56,9 +59,10 @@ export function Home() {
   <div class="cols">
   ${dues.length > 0 && html`<section><h2>Due soon</h2><div class="list">${dues.map(d => html`<div style="flex-wrap:wrap"><${CatIcon} t=${d.r}/><span class="grow"><div class="t">${d.r.name}</div><div class=${'s' + (d.date < today() ? ' bad' : '')}>${rs(d.r.amount)}, ${d.date < today() ? 'was due ' : ''}${dayName(d.date)}</div></span>
       <button class="btn" style="min-height:44px" onClick=${() => pay(d)}>${d.r.kind === 'income' ? 'Received' : 'Paid'}</button><button class="ib" aria-label=${'Skip ' + d.r.name + ' this time'} onClick=${() => pay(d, true)}><${Icon} n="x"/></button></div>`)}</div></section>`}
-  <section><div class="row between head"><h2>Latest entries</h2>${recent.length > 0 && html`<button class="row" style="color:var(--teal-ink);font-weight:600;min-height:44px;gap:2px" onClick=${() => go('entries')}>All entries<${Icon} n="chevron-right"/></button>`}</div>
-    ${recent.length ? html`<div class="list">${recent.map(t => html`<${Entry} key=${t.id} t=${t}/>`)}</div>` : html`<div class="empty"><p>No entries yet. Tap Add to save your first one, or bring in your Money Manager history.</p><button class="btn" onClick=${() => go('import')}><${Icon} n="upload"/>Import from Money Manager</button></div>`}</section>
+  <section><div class="row between head"><h2>Latest entries</h2>${latest.length > 0 && html`<button class="row" style="color:var(--teal-ink);font-weight:600;min-height:44px;gap:2px" onClick=${() => go('entries')}>All entries<${Icon} n="chevron-right"/></button>`}</div>
+    ${latest.length ? html`<div class="list">${latest.map(({ t, p }) => html`<${Entry} key=${(p || '') + t.id} t=${t} partner=${p}/>`)}</div>` : html`<div class="empty"><p>No entries yet. Tap Add to save your first one, or bring in your Money Manager history.</p><button class="btn" onClick=${() => go('import')}><${Icon} n="upload"/>Import from Money Manager</button></div>`}</section>
   <section><div class="row between head"><h2>Money you can use</h2><button class="num" style="font-size:20px;min-height:44px" onClick=${() => go('accounts')}>${rs(ready)}</button></div>
+    ${need > 0 && ready > 0 && html`<p class="dim">Enough for ${(ready / need).toFixed(1)} months of your needs.</p>`}
     <div class="list">${accounts().filter(a => !a.hidden && READY.includes(a.type) && b[a.id]).slice(0, 5).map(a => html`<button onClick=${() => go('entries', { filter: { account_id: a.id } })} style="min-height:48px"><span class="grow t">${a.name}</span><span class=${'num' + (b[a.id] < 0 ? ' bad' : '')}>${rs(b[a.id])}</span></button>`)}</div></section>
   ${goals.length > 0 && html`<section><div class="row between head"><h2>Goals</h2><button style="color:var(--teal-ink);font-weight:600;min-height:44px" onClick=${() => go('goals')}>Open goals</button></div>${goals.slice(0, 4).map(g => html`<${GoalLine} g=${g}/>`)}</section>`}
   </div>`;
@@ -93,7 +97,8 @@ export function Insights() {
   const now = monthOf(today()), m = A.month || now, cur = m === now, day = cur ? +today().slice(8) : 31;
   const s = stats(m), p = stats(addMonth(m, -1), day), cap = +prefs().cap || 0;
   const by = Object.entries(s.byCat).sort((a, b) => b[1] - a[1]), top = Math.max(1, ...by.map(x => x[1]), ...by.map(x => p.byCat[x[0]] || 0));
-  const six = Array.from({ length: 6 }, (_, i) => stats(addMonth(m, i - 5))), hi = Math.max(1, ...six.map(x => x.spent)), diff = r2(s.spent - p.spent);
+  const six = Array.from({ length: 6 }, (_, i) => stats(addMonth(m, i - 5))), hi = Math.max(1, ...six.map(x => x.spent)), diff = r2(s.spent - p.spent), kept = r2(s.income - s.spent - s.debt);
+  const worth = six.map(x => ({ m: x.month, v: memo('w' + x.month, () => worthAt(txns(), x.month)) })), wTop = Math.max(1, ...worth.map(x => Math.abs(x.v))), wNeg = worth.some(x => x.v < 0);
   const tags = Object.entries(s.byTag).sort((a, b) => b[1] - a[1]), total = s.need + s.want + s.saving + s.debt;
   const copy = async () => { const t = reviewText(txns(), cats(), m, prefs()); try { if (navigator.share && matchMedia('(pointer:coarse)').matches) await navigator.share({ text: t }); else { await navigator.clipboard.writeText(t); toast('Review copied. Paste it into your chat.'); } } catch (e) { if (e.name !== 'AbortError') toast('Could not copy on this device.'); } };
   return html`<div class="top"><button class="ib" style="margin-left:-10px" aria-label="Previous month" onClick=${() => set({ month: addMonth(m, -1) })}><${Icon} n="chevron-left"/></button><h1 style="text-align:center">${monthName(m)}</h1><button class="ib" aria-label="Next month" disabled=${cur} style=${cur ? 'opacity:.25' : ''} onClick=${() => set({ month: addMonth(m, 1) })}><${Icon} n="chevron-right"/></button></div>
@@ -101,12 +106,13 @@ export function Insights() {
   <p style="font-size:44px;font-weight:750;font-stretch:80%;line-height:1" class="num">${rs(s.spent)}</p>
   <p class="dim" style="margin-top:4px">spent. ${p.spent > 0 && `That is ${rs(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} than ${cur ? `the first ${day} days of ` : ''}${monthName(addMonth(m, -1), { month: 'long' })}.`}</p>
   <div class="split" role="img" aria-label=${`Needs ${rs(s.need)}, wants ${rs(s.want)}, savings ${rs(s.saving)}, loan repayment ${rs(s.debt)}`}>${['need', 'want', 'saving', 'debt'].map(k => s[k] > 0 && html`<i class=${k} style=${`flex:${s[k] / total}`}></i>`)}</div>
-  <div class="key">${[['need', 'Needs'], ['want', 'Wants'], ['saving', 'Saved'], ['debt', 'Loan repaid']].filter(([k]) => s[k] > 0 || k === 'need' || k === 'want').map(([k, t]) => html`<div><i class=${k}></i><span>${t}</span><span class="num">${rs(s[k])}</span></div>`)}<div><span></span><span>Income</span><span class="num in">${rs(s.income)}</span></div></div>
+  <div class="key">${[['need', 'Needs'], ['want', 'Wants'], ['saving', 'Saved'], ['debt', 'Loan repaid']].filter(([k]) => s[k] > 0 || k === 'need' || k === 'want').map(([k, t]) => html`<div><i class=${k}></i><span>${t}</span><span class="num">${rs(s[k])}</span></div>`)}<div><span></span><span>Income</span><span class="num in">${rs(s.income)}</span></div>${s.income > 0 && html`<div><span></span><span>Kept${cur ? ' so far' : ''}</span><span class=${'num ' + (kept < 0 ? 'bad' : 'in')}>${rs(kept)} (${Math.round(kept / s.income * 100)}%)</span></div>`}</div>
   ${s.corrections !== 0 && html`<p class="dim small" style="margin-top:12px">Not included: balance corrections of ${rs(s.corrections)}. That is money that moved without a proper entry.</p>`}
   <div class="cols"><section><h2>Where it went</h2><p class="dim small">The thin line marks ${cur ? 'the same days ' : ''}last month.</p>
     <div class="bars">${by.map(([id, v]) => { const c = cats().get(id), over = c?.budget && v > c.budget; return html`<button onClick=${() => go('entries', { filter: { kind: 'expense', category_id: id, from: m + '-01', to: `${m}-${daysIn(m)}` } })}><span>${c?.name || 'Other'}${c?.budget ? html`<span class=${over ? 'bad' : 'dim'}> ${over ? 'over' : 'of'} ${rs(c.budget)}</span>` : ''}</span><span class="num">${rs(v)}</span>
       <span class="track"><i class=${c?.nature === 'need' ? 'need' : 'want'} style=${`width:${v / top * 100}%`}></i>${p.byCat[id] > 0 && html`<u style=${`left:calc(${p.byCat[id] / top * 100}% - 2px)`}></u>`}</span></button>`; })}</div></section>
   <div><section style="margin-top:28px"><h2>Six months</h2><div class="trend">${six.map(x => html`<button aria-pressed=${x.month === m} aria-label=${`${monthName(x.month)}: ${rs(x.spent)}`} onClick=${() => set({ month: x.month })}><span class="num" style="font-weight:500">${x.spent ? `${(x.spent / 1000).toFixed(x.spent < 9950 ? 1 : 0)}k` : ''}</span><span class="col"><i class="want" style=${`height:${x.want / hi * 135}px`}></i><i class="need" style=${`height:${x.need / hi * 135}px`}></i></span><span>${monthName(x.month, { month: 'short' })}</span></button>`)}</div></section>
+  <section style="margin-top:28px"><h2>What you have, minus what you owe</h2><p class="dim small">All accounts, deposits, cards and loans, at the end of each month.</p><div class="plan">${worth.map(x => html`<div class="wrow"><span>${monthName(x.m, { month: 'short' })}</span><span class=${'pbar' + (wNeg ? ' neg' : '')}><i class=${x.v < 0 ? 'minus' : ''} style=${`width:${Math.abs(x.v) / wTop * (wNeg ? 50 : 100)}%`}></i></span><span class=${'num' + (x.v < 0 ? ' bad' : '')}>${rs(x.v)}</span></div>`)}</div></section>
   ${tags.length > 0 && html`<section style="margin-top:28px"><h2>By person or vehicle</h2><div class="list">${tags.map(([t, v]) => html`<button style="min-height:48px" onClick=${() => go('entries', { filter: { tag: t, from: m + '-01', to: `${m}-${daysIn(m)}` } })}><span class="grow t">${t}</span><span class="num">${rs(v)}</span></button>`)}</div></section>`}</div></div>
   <button class="btn wide" style="margin-top:28px" onClick=${copy}><${Icon} n="copy"/>Share monthly review</button>`}`;
 }
@@ -220,7 +226,7 @@ export function Shared() {
     ${!all.length && html`<div class="empty">No shared entries this month. Turn on Shared when you add an entry.</div>`}`;
 }
 export function Bin() {
-  const from = new Date(Date.now() - 30 * 864e5).toISOString(), rows = [...S.transactions.values()].filter(t => t.deleted_at && t.deleted_at > from).sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
+  const from = new Date(Date.now() - 30 * 864e5).toISOString(), rows = [...S.transactions.values()].filter(t => t.deleted_at && Date.parse(t.deleted_at) > Date.parse(from) && t.src !== 'matched').sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
   return html`<${Top} title="Deleted entries"/><div class="list">${rows.map(t => html`<div><${CatIcon} t=${t}/><span class="grow"><div class="t">${titleOf(t)}</div><div class="s">${rs(Math.abs(t.amount), true)}, ${dayName(t.date)}</div></span><button class="btn" style="min-height:44px" onClick=${() => save({ transactions: { id: t.id, deleted_at: null } }).then(() => toast('Entry restored')).catch(fail)}>Restore</button></div>`)}</div>
     ${!rows.length && html`<div class="empty">Nothing deleted in the last 30 days.</div>`}`;
 }
@@ -235,11 +241,12 @@ export function Backup() {
 export function SyncPage() {
   const s = S.sync, [e, setE] = useState(S.meta.user?.email || ''), [p, setP] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false), [sure, setSure] = useState(false);
   const inn = async x => { x.preventDefault(); setBusy(true); setErr(''); try { await signIn(e.trim(), p); setP(''); } catch (z) { setErr(z.message); } setBusy(false); };
-  const signed = S.meta.user && !S.meta.signedout && s.state !== 'signedout';
+  const signed = S.meta.user && !S.meta.signedout && s.state !== 'signedout', bad = TABLES.flatMap(t => [...S[t].values()].filter(r => r.bad).map(r => [t, r]));
   return html`<${Top} title="Sync"/>
     ${self.PREVIEW ? html`<p>This works in your own copy of the app, not in this preview.</p>` : !configured ? html`<p>Sync is not set up yet, so your entries live only on this device. Save a backup file regularly until then.</p><p class="dim" style="margin-top:10px">To turn it on, follow the setup guide and fill in config.js.</p>`
     : signed ? html`<p>Signed in as <b>${S.meta.user.email}</b></p><div class="notice"><${Icon} n=${SYNC[s.state][0]}/><span class="grow"><b>${SYNC[s.state][1]}</b><br/>${s.error || (s.pending ? `${s.pending} changes waiting to upload` : S.meta.synced ? `Last synced ${new Date(S.meta.synced).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}, ${dayName(today()) && new Date(S.meta.synced).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : 'First sync is starting')}</span></div>
-      <button class="btn main wide" style="margin-top:16px" disabled=${s.state === 'syncing'} onClick=${() => sync()}>Sync now</button><button class="btn wide" style="margin-top:10px" onClick=${signOut}>Sign out</button>`
+      ${bad.length > 0 && html`<div class="notice" style="align-items:start"><${Icon} n="circle-alert"/><span><b>${bad.length} ${bad.length === 1 ? 'item' : 'items'} could not be uploaded.</b> Everything else is synced. Open it, correct it and save.<br/>${bad.slice(0, 5).map(([t, r]) => html`<button style="text-decoration:underline;min-height:36px;display:block" onClick=${() => t === 'transactions' ? openSheet('entry', r) : go(t === 'recurring' ? 'bills' : t === 'goal_entries' ? 'goals' : t)}>${(r.note || r.name || rs(r.amount)).slice(0, 40)}</button>`)}</span></div>`}
+      <button class="btn main wide" style="margin-top:16px" disabled=${s.state === 'syncing'} onClick=${() => sync(true)}>Sync now</button><button class="btn wide" style="margin-top:10px" onClick=${signOut}>Sign out</button>`
     : html`<p class="dim">Sign in to back up your entries and see them on your other devices. New logins are made in Supabase, not here.</p><form onSubmit=${inn} style="display:grid;gap:14px;margin-top:16px"><${Field} label="Email"><input id="email" type="email" required autocomplete="username" value=${e} onInput=${x => setE(x.target.value)}/><//><${Field} label="Password"><input id="password" type="password" required autocomplete="current-password" value=${p} onInput=${x => setP(x.target.value)}/><//>${err && html`<p class="err" role="alert">${err}</p>`}<button class="btn main" disabled=${busy}>${busy ? 'Signing in' : 'Sign in'}</button></form>`}
     ${!self.PREVIEW && html`<section><h2>Erase this device</h2><p class="dim">${s.pending || !signed ? 'Removes all entries from this device. Changes that are not synced will be lost, so save a backup file first.' : 'Removes the entries from this device only. They stay in your account.'}</p>
       ${sure ? html`<div class="row" style="margin-top:12px"><button class="btn grow" onClick=${() => setSure(false)}>Keep entries</button><button class="btn warn grow" onClick=${async () => { if (signed) await signOut(); await eraseDevice(); location.replace('./'); }}>Erase now</button></div>` : html`<button class="btn warn" style="margin-top:12px" onClick=${() => setSure(true)}>Erase this device</button>`}</section>`}`;
@@ -265,6 +272,15 @@ async function applySetup(d) {
   }
   if (n) await save(ch);
   return n;
+}
+/** A bill that is already in the imported history is not due any more. */
+async function matchBills() {
+  const pool = txns().filter(t => /^mm/.test(t.src || '')), rows = [];
+  for (const r of list('recurring')) for (const d of dueDates(r, addDays(today(), 3), has)) {
+    const row = fromRule(r, d), i = pool.findIndex(t => twin(row, [t], r.freq === 'weekly' ? 3 : 7) && t.category_id === row.category_id);
+    if (i >= 0) { pool.splice(i, 1); rows.push({ ...row, src: 'matched', deleted_at: new Date().toISOString() }); }
+  }
+  if (rows.length) await save({ transactions: rows });
 }
 export function Import() {
   const [st, setSt] = useState({}), [busy, setBusy] = useState(''), [err, setErr] = useState('');
@@ -300,7 +316,7 @@ export function Import() {
       await putRaw('transactions', [...p.add, ...p.change].map(dirty));
       await putRaw('transactions', p.remove.map(t => dirty({ ...t, deleted_at: now, edited_at: now })));
       const ch = { prefs: { id: 'main', mm_version: Math.max(out.version, prefs().mm_version || 0), people_from: prefs().people_from || setup?.prefs?.people_from || today(), cap: prefs().cap ?? setup?.prefs?.cap ?? null } };
-      await save(ch); if (setup) await applySetup(setup); await done();
+      await save(ch); if (setup) await applySetup(setup); await matchBills(); await done();
       const fl = flagged().length; setSt({}); go(fl ? 'check' : 'home'); toast(`${p.add.length + p.change.length} entries imported`);
     } catch (x) { setErr(x.message); }
     setBusy('');
@@ -308,10 +324,12 @@ export function Import() {
   const p = st.p, need = p && [...p.add, ...p.change].filter(t => t.flag).length, line = (n, t) => n > 0 && html`<div style="min-height:44px"><span class="grow">${t}</span><span class="num">${n}</span></div>`;
   if (self.PREVIEW) return html`<${Top} title="Import"/><p>This works in your own copy of the app, not in this preview.</p>`;
   return html`<${Top} title="Import"/><p>In Money Manager, open Backup and save a backup file. Then choose it here. The file is read on this device and is not uploaded anywhere.</p>
+    ${configured && S.sync.state === 'signedout' && html`<button class="notice" onClick=${() => go('sync')}><${Icon} n="cloud-off"/><span class="grow"><b>Sign in first.</b> Then this device knows what your other devices already have.</span><${Icon} n="chevron-right"/></button>`}
     <section><h2>Setup file (optional)</h2><p class="dim">Your own rules for sorting notes into categories, plus goals and bills. Add it before the backup.</p><label class="btn wide" style="margin-top:12px;cursor:pointer"><${Icon} n=${setup ? 'check' : 'upload'}/>${setup ? 'Setup file added. Replace it' : 'Choose setup file'}<input id="setupfile" type="file" hidden onChange=${loadSetup}/></label></section>
     <section><h2>Money Manager backup</h2><label class="btn main wide" style="margin-top:8px;cursor:pointer"><${Icon} n="upload"/>${busy || 'Choose .mmbak file'}<input id="mmfile" type="file" hidden disabled=${!!busy} onChange=${loadMM}/></label></section>
     ${err && html`<p class="err" role="alert" style="margin-top:14px">${err}</p>`}
     ${p && html`<section><h2>Check before importing</h2><div class="list">${line(p.add.length, 'New entries')}${line(p.change.length, 'Changed in Money Manager')}${line(p.remove.length, 'Deleted in Money Manager')}${line(p.same, 'Already here')}${line(p.kept, 'Edited in this app, left alone')}${line(p.twins, 'Already typed in this app, skipped')}${line(need, 'Will need checking')}</div>
+      ${p.missing > 0 && html`<p class="err">${p.missing} entries you imported before are not in this file. Is it the right person's backup? They will be kept, not deleted.</p>`}
       ${p.older && html`<p class="err">This backup is older than the last one you imported. Use the newest file if you can.</p>`}
       <h2 style="margin:18px 0 0">Balances after import</h2><p class="dim small">Compare these with Money Manager.</p><div class="list">${(() => { const b = balances(out_(st.out)); return st.out.accounts.map(a => html`<div style="min-height:44px"><span class="grow">${a.name}</span><span class="num">${rs(b[a.id] || 0, true)}</span></div>`); })()}</div>
       ${p.add.length + p.change.length + p.remove.length > 0 ? html`<button id="doimport" class="btn main wide" disabled=${!!busy} onClick=${run}>Import now</button>` : html`<p><b>Nothing new to import.</b></p>`}</section>`}`;

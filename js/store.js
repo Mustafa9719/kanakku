@@ -8,7 +8,7 @@ const SEED = '2000-01-01T00:00:00.000Z';       // default rows look "old", so yo
 export const S = { ready: false, v: 0, partner: [], meta: {}, sync: { state: 'off', pending: 0 } };
 for (const t of TABLES) S[t] = new Map();
 
-let db = null, chan = null, saveHook = null;
+let db = null, chan = null, saveHook = null, writes = 0;
 const subs = new Set();
 export const subscribe = f => (subs.add(f), () => subs.delete(f));
 export const changed = () => { S.v++; cache.clear(); S.sync.pending = countDirty(); subs.forEach(f => f()); };
@@ -23,12 +23,14 @@ export async function open({ memory = false } = {}) {
     await db.open();
     if ('BroadcastChannel' in self) {
       chan = new BroadcastChannel('kanakku');
-      chan.onmessage = async () => { await load(); changed(); };   // another tab saved something
+      // Another tab saved something. If this tab writes while reading, read again, so neither change is lost.
+      chan.onmessage = async () => { for (let w = -1; w !== writes;) { w = writes; await load(() => w === writes); } changed(); };
     }
     navigator.storage?.persist?.().catch(() => {});
     await load();
   }
-  if (!S.categories.size) await putRaw('categories', CATEGORIES.map(seed));
+  // Default categories: add new ones, refresh those you never edited, leave yours alone
+  await putRaw('categories', CATEGORIES.filter(c => { const e = S.categories.get(c.id); return !e || (Date.parse(e.edited_at) === Date.parse(SEED) && !e.deleted_at && Object.keys(c).some(k => (e[k] ?? null) !== (c[k] ?? null))); }).map(seed));
   if (!S.accounts.size) await putRaw('accounts', ACCOUNTS.map(seed));
   if (!S.prefs.size) await putRaw('prefs', [seed({ id: 'main', cap: null, people_from: null, mm_version: null, plan_income: null, plan_spend: null })]);
   S.ready = true;
@@ -36,8 +38,9 @@ export async function open({ memory = false } = {}) {
   changed();
 }
 const seed = r => ({ ...r, edited_at: SEED, deleted_at: null, dirty: 1 });
-async function load() {
+async function load(ok = () => true) {
   const got = await Promise.all([...TABLES, 'partner', 'meta'].map(t => db[t].toArray()));
+  if (!ok()) return;
   TABLES.forEach((t, i) => { S[t] = new Map(got[i].map(r => [r.id, r])); });
   S.partner = got[TABLES.length];
   S.meta = Object.fromEntries(got[TABLES.length + 1].map(m => [m.k, m.v]));
@@ -46,23 +49,27 @@ async function load() {
 /** Write rows exactly as given (used by sync, import and seeding). */
 export async function putRaw(table, rows) {
   if (!rows.length) return;
+  writes++;
   for (const r of rows) S[table].set(r.id, r);          // memory first, so nothing can slip in between
   if (db) await db[table].bulkPut(rows);
+  writes++;
 }
 export async function done() { chan?.postMessage(1); changed(); }
 
 /** Save your own change. Several tables at once are saved together or not at all. */
-export async function save(changes) {
+export async function save(changes, { restoring = false } = {}) {
   const now = Date.now();
   const sets = Object.entries(changes).map(([t, rows]) => [t, [].concat(rows).map(r => {
     const old = S[t].get(r.id);
     const at = Math.max(now, old ? Date.parse(old.edited_at) + 1 : 0);   // a slow clock never loses to itself
     const row = { deleted_at: null, ...old, ...r, edited_at: new Date(at).toISOString(), dirty: 1 };
-    if (row.src === 'mm') row.src = 'mm-edited';
+    delete row.bad;                                   // edited, so the server may accept it now
+    if (row.src === 'mm' && !restoring) row.src = 'mm-edited';
     if (t === 'transactions') row.cat_label = S.categories.get(row.category_id)?.name || null;
     return row;
   })]);
   const before = sets.map(([t, rows]) => rows.map(r => [t, r.id, S[t].get(r.id)])).flat();
+  writes++;
   for (const [t, rows] of sets) for (const r of rows) S[t].set(r.id, r);
   try {
     if (db) await db.transaction('rw', sets.map(([t]) => db[t]), () => Promise.all(sets.map(([t, rows]) => db[t].bulkPut(rows))));
@@ -71,14 +78,16 @@ export async function save(changes) {
     changed();
     throw new Error('Not saved: this device could not store it. Free some space and try again.');
   }
+  writes++;
   await done(); saveHook?.();
   return sets[0][1];
 }
 export const remove = (table, id) => save({ [table]: { id, deleted_at: new Date().toISOString() } });
-export async function setMeta(k, v) { if (db) await db.meta.put({ k, v }); S.meta[k] = v; changed(); }
+export async function setMeta(k, v, quiet = false) { S.meta[k] = v; writes++; if (db) await db.meta.put({ k, v }); writes++; if (!quiet) changed(); }
 export async function setPartner(rows) {
+  S.partner = rows; writes++;
   if (db) await db.transaction('rw', db.partner, async () => { await db.partner.clear(); await db.partner.bulkPut(rows); });
-  S.partner = rows;
+  writes++;
 }
 export async function eraseDevice() {
   if (db) { chan?.close(); await db.delete(); }
@@ -114,14 +123,14 @@ export const fromRule = (r, d) => ({
 // ---- backup
 export function backup() {
   const out = { app: 'kanakku', format: 1, made: new Date().toISOString() };
-  for (const t of TABLES) out[t] = [...S[t].values()].map(({ dirty, ...r }) => r);
+  for (const t of TABLES) out[t] = [...S[t].values()].map(({ dirty, bad, ...r }) => r);
   return JSON.stringify(out);
 }
 /** Brings back rows from a backup. Entries added after the backup stay. Returns how many rows changed. */
 export async function restore(text) {
   let d; try { d = JSON.parse(text); } catch { d = null; }
   if (d?.app !== 'kanakku') throw new Error('This is not a Kanakku backup file.');
-  const skip = new Set(['edited_at', 'updated_at', 'dirty', 'user_id']), ch = {};
+  const skip = new Set(['edited_at', 'updated_at', 'dirty', 'user_id', 'bad']), ch = {};
   let n = 0;
   for (const t of TABLES) {
     const rows = (d[t] || []).filter(r => {
@@ -131,7 +140,7 @@ export async function restore(text) {
     });
     if (rows.length) { ch[t] = rows; n += rows.length; }
   }
-  if (n) await save(ch);
+  if (n) await save(ch, { restoring: true });       // imported entries stay linked to Money Manager
   return n;
 }
 const q = v => { let s = String(v ?? ''); if (/^[=+\-@\t]/.test(s) && typeof v !== 'number') s = "'" + s; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };

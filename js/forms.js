@@ -1,7 +1,7 @@
 // Every pop-up form.
 import { html, useState, useEffect, useRef, Icon, Sheet, Field, Switch, Tabs, CatIcon, AccountSelect, openSheet, closeSheet, toast, fail, del, num } from './ui.js';
 import { S, save, uid, txns, cats, accounts, list, prefs, memo } from './store.js';
-import { today, rs, balances, nextDate, addDays, goalStats, r2 } from './logic.js';
+import { today, rs, balances, nextDate, addDays, goalStats, r2, twin, dayName } from './logic.js';
 import { ACCOUNT_TYPES } from './defaults.js';
 import { ICONS } from './icons.js';
 
@@ -42,6 +42,9 @@ export function EntryForm({ data }) {
   const hints = history_().filter(h => h.t.kind === f.kind && (!q || (h.t.note.toLowerCase().includes(q) && h.t.note.toLowerCase() !== q))).slice(0, 8);
   const useHint = t => { setTouched(true); up({ note: t.note, category_id: t.category_id, tag: t.tag || '' }); };
   const typeNote = v => { const h = !touched && history_().find(h => h.t.kind === f.kind && h.t.note.toLowerCase() === v.trim().toLowerCase()); up({ note: v, ...(h ? { category_id: h.t.category_id, tag: h.t.tag || '' } : {}) }); };
+  const same = isNew && num(f.amount) > 0 && f.date && (tab === 'expense' || tab === 'income') && f.category_id ? { ...f, id: '', amount: num(f.amount) } : null;
+  const mine2 = same && twin(same, txns()), theirs = same && f.shared && twin(same, S.partner, 1), partner = (S.meta.members || []).find(m => m.user_id !== S.meta.user?.id)?.name || 'The other person';
+  const warned = useRef(false);
   const tags = memo('tags', () => [...new Set(txns().map(t => t.tag).filter(Boolean))]);
 
   async function submit(e) {
@@ -57,6 +60,8 @@ export function EntryForm({ data }) {
     const row = { id: f.id || uid(), kind: f.kind, amount: ['adjustment', 'opening'].includes(f.kind) && f.down ? -a : a, date: f.date, account_id: f.account_id,
       to_account_id: f.kind === 'transfer' ? f.to_account_id : null, category_id: needCat ? f.category_id : null, person: tab === 'person' ? f.person.trim() : null,
       tag: f.kind === 'expense' && f.tag.trim() || null, note: f.note.trim() || null, shared: f.kind === 'expense' && f.shared, flag: null, src: data.src || null, deleted_at: null };
+    const live = !isNew && S.transactions.get(data.id);
+    if (live && data.edited_at && live.edited_at !== data.edited_at && !warned.current) { warned.current = true; return setErr(`This entry was just changed on another device (now ${rs(Math.abs(live.amount), true)}). Save again to keep your version.`); }
     let rows = row;
     if (isNew && split && f.kind === 'expense') {
       const s = num(share || 0), rest = r2(a - s);
@@ -81,6 +86,7 @@ export function EntryForm({ data }) {
     <${Tabs} label="Type of entry" items=${tabs} value=${tab} set=${v => { setTouched(false); up({ kind: v === 'person' ? 'person_out' : v, category_id: null }); }}/>
     <form onSubmit=${submit}><label class="amount"><span aria-hidden="true">₹</span><input id="amount" aria-label="Amount in rupees" data-focus inputmode="decimal" autocomplete="off" placeholder="0" value=${f.amount} onInput=${e => up({ amount: e.target.value })}/></label></form>
     ${err && html`<p class="err" role="alert">${err}</p>`}
+    ${(theirs || mine2) && html`<div class="notice" style="margin:0"><${Icon} n="circle-alert"/><span>${theirs ? `${partner} already added ${rs(theirs.amount, true)} for ${theirs.note || theirs.cat_label} (${dayName(theirs.date)}).` : `You already have ${rs(mine2.amount, true)} for ${mine2.note || picked?.name} on this day.`} Save only if this is a different one.</span></div>`}
     ${tab === 'person' && html`<${Tabs} label="Direction" items=${[['person_out', 'I gave money'], ['person_in', 'I got money']]} value=${f.kind} set=${v => up({ kind: v })}/>
       <${Field} label="Person"><input id="person" list="ppl" autocomplete="off" value=${f.person} onInput=${e => up({ person: e.target.value })}/><datalist id="ppl">${people_().map(p => html`<option value=${p}/>`)}</datalist><//>`}
     ${['adjustment', 'opening'].includes(tab) && html`<${Tabs} label="Direction" items=${[[false, 'Balance goes up'], [true, 'Balance goes down']]} value=${f.down} set=${v => up({ down: v })}/>`}
@@ -101,15 +107,16 @@ export function EntryForm({ data }) {
 
 export function AccountForm({ data }) {
   const isNew = !data.id, now = isNew ? 0 : balances(txns())[data.id] || 0;
-  const [f, setF] = useState({ name: '', type: 'bank', hidden: false, ...data, bal: isNew ? '' : String(now), why: '' }), [err, setErr] = useState('');
-  const up = o => { setF({ ...f, ...o }); setErr(''); };
-  const b = f.bal === '' ? 0 : num(f.bal), diff = r2(b - now);
+  const [f, setF] = useState({ name: '', type: 'bank', hidden: false, ...data, bal: isNew ? '' : String(now), why: '', lost: true }), [err, setErr] = useState('');
+  const up = o => { setF(x => ({ ...x, ...o })); setErr(''); };
+  const b = f.bal === '' ? 0 : num(f.bal), diff = r2(b - now), lost = !isNew && diff < 0 && f.lost;
   async function go() {
     if (!f.name.trim()) return setErr('Give the account a name.');
     if (Number.isNaN(b)) return setErr('The balance must be a number.');
-    if (!isNew && diff && !f.why.trim()) return setErr('Say why the balance changed, so you remember later.');
+    if (!isNew && diff && !lost && !f.why.trim()) return setErr('Say why the balance changed, so you remember later.');
     const id = f.id || uid(), ch = { accounts: { id, name: f.name.trim(), type: f.type, hidden: f.hidden, sort: data.sort ?? list('accounts').length } };
-    if (diff) ch.transactions = { id: uid(), kind: isNew ? 'opening' : 'adjustment', amount: diff, date: today(), account_id: id, to_account_id: null, category_id: null, person: null, tag: null, note: isNew ? 'Opening balance' : f.why.trim(), shared: false, flag: null, src: null };
+    if (lost) ch.transactions = { id: uid(), kind: 'expense', amount: -diff, date: today(), account_id: id, to_account_id: null, category_id: 'untracked', person: null, tag: null, note: null, shared: false, flag: null, src: null };
+    else if (diff) ch.transactions = { id: uid(), kind: isNew ? 'opening' : 'adjustment', amount: diff, date: today(), account_id: id, to_account_id: null, category_id: null, person: null, tag: null, note: isNew ? 'Opening balance' : f.why.trim(), shared: false, flag: null, src: null };
     try { await save(ch); closeSheet(); toast('Account saved'); } catch (e) { setErr(e.message); }
   }
   const usedIn = !isNew && txns().some(t => t.account_id === data.id || t.to_account_id === data.id);
@@ -119,7 +126,9 @@ export function AccountForm({ data }) {
     <${Field} label="Type"><select value=${f.type} onChange=${e => up({ type: e.target.value })}>${Object.entries(ACCOUNT_TYPES).map(([k, v]) => html`<option value=${k} selected=${k === f.type}>${v}</option>`)}</select><//>
     <${Field} label=${isNew ? 'Balance today' : 'Real balance now'}><input id="bal" inputmode="text" value=${f.bal} placeholder="0" onInput=${e => up({ bal: e.target.value })}/><//>
     <p class="dim small">For money you owe (cards and loans), put a minus sign first.</p>
-    ${!isNew && !!diff && !Number.isNaN(diff) && html`<${Field} label=${`Why is it ${rs(Math.abs(diff), true)} ${diff > 0 ? 'more' : 'less'}?`}><input id="why" value=${f.why} onInput=${e => up({ why: e.target.value })}/><//><p class="dim small">This is saved as a balance correction. It does not count as spending. If you know what it was, add it as a normal entry instead.</p>`}
+    ${!isNew && diff < 0 && html`<div class="f"><span>${rs(-diff, true)} is missing. What happened?</span><${Tabs} label="What happened" items=${[[true, 'I spent it'], [false, 'Something else']]} value=${f.lost} set=${v => up({ lost: v })}/></div>
+      ${lost && html`<p class="dim small">Saved as spending in the category Untracked, so your monthly total stays honest.</p>`}`}
+    ${!isNew && !!diff && !lost && !Number.isNaN(diff) && html`<${Field} label=${`Why is it ${rs(Math.abs(diff), true)} ${diff > 0 ? 'more' : 'less'}?`}><input id="why" value=${f.why} onInput=${e => up({ why: e.target.value })}/><//><p class="dim small">This is saved as a balance correction. It does not count as spending. If you know what it was, add it as a normal entry instead.</p>`}
     ${!isNew && html`<${Switch} label="Hide from lists" on=${f.hidden} set=${v => up({ hidden: v })}/>`}
   <//>`;
 }
@@ -127,7 +136,7 @@ export function AccountForm({ data }) {
 export function CategoryForm({ data }) {
   const isNew = !data.id;
   const [f, setF] = useState({ name: '', icon: 'tag', grp: 'Personal', nature: 'want', outside_cap: false, hidden: false, ...data, budget: data.budget ?? '' }), [err, setErr] = useState('');
-  const up = o => { setF({ ...f, ...o }); setErr(''); };
+  const up = o => { setF(x => ({ ...x, ...o })); setErr(''); };
   async function go() {
     const b = f.budget === '' ? null : num(f.budget);
     if (!f.name.trim()) return setErr('Give the category a name.');
@@ -149,7 +158,7 @@ export function CategoryForm({ data }) {
 export function BillForm({ data }) {
   const isNew = !data.id;
   const [f, setF] = useState(() => ({ name: '', kind: 'expense', freq: data.freq || 'monthly', auto: false, shared: false, account_id: accounts()[0]?.id, ...data, amount: data.amount ?? '', start: isNew ? data.start || today() : nextDate(data, id => S.transactions.has(id)) || data.start })), [err, setErr] = useState('');
-  const up = o => { setF({ ...f, ...o }); setErr(''); };
+  const up = o => { setF(x => ({ ...x, ...o })); setErr(''); };
   const list_ = [...cats().values()].filter(c => (c.nature === 'income') === (f.kind === 'income') && !c.hidden);
   async function go() {
     const a = num(f.amount);
@@ -181,7 +190,7 @@ export function BillForm({ data }) {
 export function GoalForm({ data }) {
   const isNew = !data.id;
   const [f, setF] = useState({ name: '', by_date: '', ...data, target: data.target || '' }), [err, setErr] = useState('');
-  const up = o => { setF({ ...f, ...o }); setErr(''); };
+  const up = o => { setF(x => ({ ...x, ...o })); setErr(''); };
   async function go() {
     const t = f.target === '' ? 0 : num(f.target);
     if (!f.name.trim()) return setErr('Give the goal a name.');
@@ -222,7 +231,7 @@ export function CapForm() {
 }
 export function FilterForm({ data }) {
   const [f, setF] = useState({ kind: '', category_id: '', account_id: '', from: '', to: '', min: '', max: '', ...data.value });
-  const up = o => setF({ ...f, ...o });
+  const up = o => setF(x => ({ ...x, ...o }));
   return html`<${Sheet} title="Filter entries" footer=${html`<button class="btn" onClick=${() => { data.apply({}); closeSheet(); }}>Clear</button><button class="btn main grow" onClick=${() => { data.apply(Object.fromEntries(Object.entries(f).filter(([, v]) => v !== ''))); closeSheet(); }}>Show entries</button>`}>
     <${Field} label="Type"><select value=${f.kind} onChange=${e => up({ kind: e.target.value })}>${[['', 'All'], ['expense', 'Spent'], ['income', 'Received'], ['transfer', 'Moved'], ['person', 'Person'], ['adjustment', 'Balance corrections']].map(([k, v]) => html`<option value=${k} selected=${k === f.kind}>${v}</option>`)}</select><//>
     <${Field} label="Category"><select value=${f.category_id} onChange=${e => up({ category_id: e.target.value })}><option value="">All</option>${[...cats().values()].map(c => html`<option value=${c.id} selected=${c.id === f.category_id}>${c.name}</option>`)}</select><//>

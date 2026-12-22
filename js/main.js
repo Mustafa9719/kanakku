@@ -50,7 +50,8 @@ function worker() {
   navigator.serviceWorker.register('sw.js').then(r => {
     if (!r) return;
     const offer = w => toast('A new version is ready', 'Update', () => w.postMessage('update'));
-    if (r.waiting && had) offer(r.waiting);
+    // Just opened and nothing typed yet: switch to the new version straight away. Otherwise ask.
+    if (r.waiting && had) performance.now() < 5000 && !A.sheet && !locked ? r.waiting.postMessage('update') : offer(r.waiting);
     r.addEventListener('updatefound', () => { const w = r.installing; w.addEventListener('statechange', () => { if (w.state === 'installed' && had) offer(w); }); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) r.update().catch(() => {}); });
   }).catch(console.error);

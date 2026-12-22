@@ -1,5 +1,6 @@
 -- Kanakku database (Supabase / PostgreSQL 15+)
--- Run the whole file once in Supabase > SQL Editor. Running it again is safe.
+-- Run the whole file in Supabase > SQL Editor. Running it again is safe and keeps your data:
+-- do that whenever the app says the database needs an update.
 --
 -- Design notes (worth reading, these are normal data engineering ideas):
 --  * PRIMARY KEY (user_id, id): the phone creates the id, so it can save offline
@@ -20,6 +21,8 @@ create or replace function public.is_member() returns boolean
 language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.members where user_id = auth.uid());
 $$;
+revoke execute on function public.is_member() from public, anon;
+grant execute on function public.is_member() to authenticated;
 
 create table if not exists public.accounts (
   user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
@@ -95,15 +98,51 @@ create table if not exists public.prefs (
   edited_at timestamptz not null, updated_at timestamptz not null default clock_timestamp(),
   deleted_at timestamptz, primary key (user_id, id));
 
+-- For databases made with an earlier version of this file
+alter table public.prefs add column if not exists mm_version int, add column if not exists plan_income numeric(14,2), add column if not exists plan_spend numeric(14,2);
+
+-- The database checks the data too, so a mistake in the app can't store nonsense.
+alter table public.transactions drop constraint if exists amount_ok, drop constraint if exists transfer_ok, drop constraint if exists text_ok, drop constraint if exists date_ok;
+alter table public.transactions
+  add constraint amount_ok check (amount >= 0 or kind in ('adjustment','opening','settle')),
+  add constraint transfer_ok check (kind <> 'transfer' or account_id is distinct from to_account_id),
+  add constraint text_ok check (length(note) <= 1000 and length(person) <= 100 and length(tag) <= 100),
+  add constraint date_ok check (date between '2000-01-01' and '2100-12-31');
+alter table public.recurring drop constraint if exists freq_ok, drop constraint if exists recurring_freq_check;
+alter table public.recurring add constraint freq_ok check (freq in ('once','weekly','monthly','quarterly','yearly') and amount >= 0);
+
+-- History: the previous version of every changed entry, and every edit that lost to a newer one.
+-- Nothing is ever silently lost. Look here in the SQL editor; the app itself cannot read or change it.
+create table if not exists public.entry_history (
+  id bigint generated always as identity primary key,
+  saved_at timestamptz not null default clock_timestamp(),
+  user_id uuid not null, entry_id text not null,
+  why text not null check (why in ('replaced','arrived late')),
+  entry jsonb not null);
+create index if not exists entry_history_entry on public.entry_history (user_id, entry_id, id);
+alter table public.entry_history enable row level security;
+revoke all on public.entry_history from anon, authenticated;
+
 -- Newest edit wins. An older edit that arrives late is ignored.
 create or replace function public.keep_newest() returns trigger
-language plpgsql set search_path = '' as $$
+language plpgsql security definer set search_path = '' as $$
 begin
   if new.edited_at > now() + interval '5 minutes' then new.edited_at := now(); end if;  -- wrong device clock
-  if tg_op = 'UPDATE' and new.edited_at < old.edited_at then return null; end if;
+  if tg_op = 'UPDATE' then
+    if new.edited_at < old.edited_at then
+      if tg_table_name = 'transactions' then
+        insert into public.entry_history (user_id, entry_id, why, entry) values (old.user_id, old.id, 'arrived late', to_jsonb(new));
+      end if;
+      return null;
+    end if;
+    if tg_table_name = 'transactions' and to_jsonb(new) - '{edited_at,updated_at}'::text[] is distinct from to_jsonb(old) - '{edited_at,updated_at}'::text[] then
+      insert into public.entry_history (user_id, entry_id, why, entry) values (old.user_id, old.id, 'replaced', to_jsonb(old));
+    end if;
+  end if;
   new.updated_at := clock_timestamp();
   return new;
 end $$;
+revoke execute on function public.keep_newest() from public, anon, authenticated;
 
 -- Same trigger, index, privacy rule and permissions on every table.
 do $$
@@ -128,7 +167,29 @@ end $$;
 drop policy if exists "shared entries" on public.transactions;
 create policy "shared entries" on public.transactions for select to authenticated
   using (shared and (select public.is_member()));
-create index if not exists transactions_shared on public.transactions (updated_at) where shared;
+drop index if exists public.transactions_shared;
+create index if not exists transactions_shared_live on public.transactions (id) where shared and deleted_at is null;
+create index if not exists transactions_by_date on public.transactions (user_id, date);
+
+-- One small answer to "did anything change?", so open devices can ask every few seconds.
+create or replace function public.sync_state() returns jsonb
+language sql stable security invoker set search_path = '' as $$
+  with me as (select auth.uid() as id)
+  select jsonb_build_object(
+    'mine', (select jsonb_agg(jsonb_build_array(n, newest)) from (
+        select count(*) n, max(updated_at) newest from public.accounts,     me where user_id = me.id union all
+        select count(*), max(updated_at) from public.categories,   me where user_id = me.id union all
+        select count(*), max(updated_at) from public.transactions, me where user_id = me.id union all
+        select count(*), max(updated_at) from public.recurring,    me where user_id = me.id union all
+        select count(*), max(updated_at) from public.goals,        me where user_id = me.id union all
+        select count(*), max(updated_at) from public.goal_entries, me where user_id = me.id union all
+        select count(*), max(updated_at) from public.prefs,        me where user_id = me.id) x),
+    'shared', (select jsonb_build_array(count(*), max(updated_at)) from public.transactions, me
+               where shared and deleted_at is null and user_id <> me.id),
+    'members', (select count(*) from public.members))
+$$;
+revoke execute on function public.sync_state() from public, anon;
+grant execute on function public.sync_state() to authenticated;
 
 alter table public.members enable row level security;
 drop policy if exists "members see members" on public.members;
@@ -140,7 +201,7 @@ grant select on public.members to authenticated;
 -- Report views for SQL practice and Power BI. security_invoker keeps the privacy rules.
 create or replace view public.v_spending with (security_invoker = true) as
   select t.user_id, date_trunc('month', t.date)::date as month, t.date, t.amount,
-         coalesce(c.name, 'Other') as category, coalesce(c.grp, 'Other') as grp,
+         coalesce(c.name, t.cat_label, 'Other') as category, coalesce(c.grp, 'Other') as grp,
          coalesce(c.nature, 'want') as nature, (coalesce(c.outside_cap, false) or t.id like 'p:%') as outside_cap,   -- 'p:' = planned big cost
          t.note, t.tag
   from public.transactions t
@@ -155,8 +216,22 @@ create or replace view public.v_monthly with (security_invoker = true) as
          sum(amount) filter (where not outside_cap) as inside_limit
   from public.v_spending group by user_id, month;
 
-revoke all on public.v_spending, public.v_monthly from anon;
-grant select on public.v_spending, public.v_monthly to authenticated;
+-- Balance of every account, worked out from all entries (the app does the same sum on the device).
+create or replace view public.v_balances with (security_invoker = true) as
+  select a.user_id, a.id as account_id, a.name, a.type, coalesce(sum(m.change), 0)::numeric(14,2) as balance
+  from public.accounts a
+  left join lateral (
+    select case when t.kind in ('expense','person_out','transfer') then -t.amount
+                when t.kind in ('income','person_in','adjustment','opening') then t.amount else 0 end as change
+    from public.transactions t where t.user_id = a.user_id and t.account_id = a.id and t.deleted_at is null
+    union all
+    select t.amount from public.transactions t
+    where t.user_id = a.user_id and t.to_account_id = a.id and t.kind = 'transfer' and t.deleted_at is null) m on true
+  where a.deleted_at is null
+  group by a.user_id, a.id, a.name, a.type;
+
+revoke all on public.v_spending, public.v_monthly, public.v_balances from anon;
+grant select on public.v_spending, public.v_monthly, public.v_balances to authenticated;
 
 -- AFTER you add the two users (Authentication > Users > Add user), run this once,
 -- with your own emails and names:

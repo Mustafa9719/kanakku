@@ -6,6 +6,7 @@ A money tracker that works offline and syncs between devices. "Kanakku" is Tamil
 - Offline first: every change is saved on the device, then synced
 - PostgreSQL on Supabase, with row level security for two people
 - Imports Money Manager backups (.mmbak, a SQLite file) in the browser
+- Works out balances and monthly totals twice, in JavaScript and in SQL views, and tests that both agree
 - Looks 12 months ahead: planned costs, and "Can I afford it?"
 - No build step: plain JavaScript modules
 
@@ -20,6 +21,17 @@ A money tracker that works offline and syncs between devices. "Kanakku" is Tamil
 | Screens and forms | `js/screens.js`, `js/forms.js`, `js/ui.js` |
 | Offline copy of the app | `sw.js` |
 | Database tables, privacy rules, report views | `supabase/schema.sql` |
+
+## Why two people on many devices is safe
+
+- Every row belongs to one person. Row level security lets the other member read it only while it is marked shared, and never change it.
+- Ids are made on the device, so two devices never create the same row, and sending something twice changes nothing.
+- When the same row is edited in two places, the newest edit wins. The database decides (trigger `keep_newest`), so the order of arrival does not matter. The losing version is kept in `entry_history`.
+- Downloads continue after the last row seen (keyset paging), so rows that change meanwhile are never skipped.
+- A row the database refuses is set aside and shown in More > Sync. It never blocks the others.
+- Open devices ask one small question (`sync_state()`) every 15 seconds and download only when something changed.
+
+`tests/app.spec.js` proves this with random storms: four devices, two people, lost replies, dropped connections and wrong clocks, against the real `schema.sql`. At the end every device must equal the database.
 
 ## Change the app
 

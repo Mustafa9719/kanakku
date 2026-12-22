@@ -137,6 +137,12 @@ export function forecast({ start, income, spend, received = 0, rules, cats, read
   }
   return out;
 }
+export const daysApart = (a, b) => Math.round(Math.abs(parse(a) - parse(b)) / 864e5);
+/** The same money typed twice? Same kind and amount, at most `days` apart. */
+export const twin = (t, list, days = 0) => list.find(x => x.id !== t.id && x.kind === t.kind && r2(x.amount) === r2(t.amount) && daysApart(x.date, t.date) <= days && (!t.category_id || !x.category_id || x.category_id === t.category_id));
+/** Everything you have minus everything you owe, at the end of a month. */
+export const worthAt = (txns, month) => sum(Object.values(balances(txns.filter(t => monthOf(t.date) <= month))));
+
 export const lowest = f => f.reduce((a, b) => b.end < a.end ? b : a);
 /** The same forecast with one more purchase in it. */
 export const withCost = (f, amount, month) => f.map(x => x.month >= month ? { ...x, end: r2(x.end - amount) } : x);
@@ -159,6 +165,7 @@ export function reviewText(txns, cats, month, prefs) {
   const L = [`Money review: ${monthName(month)}${partial ? ` (first ${day} days)` : ''}`, '',
     `Income: ${rs(a.income)}`, `Spent: ${rs(a.spent)} (needs ${rs(a.need)}, wants ${rs(a.want)})`,
     `Saved or invested: ${rs(a.saving)}`, `Loan repayment: ${rs(a.debt)}`,
+    `Kept from income: ${rs(a.income - a.spent - a.debt)}${a.income > 0 ? ` (${Math.round((a.income - a.spent - a.debt) / a.income * 100)}%)` : ''}`,
     `Balance corrections: ${rs(a.corrections)}`];
   if (prefs.cap) L.push(`Monthly limit: ${rs(a.capped)} used of ${rs(prefs.cap)}`);
   L.push(`${partial ? 'Same days last month' : 'Last month'}: ${rs(b.spent)}`, '', 'By category (last month in brackets):');

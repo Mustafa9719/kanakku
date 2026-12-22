@@ -43,7 +43,7 @@ export function Lock({ open }) {
   // Layout effect: the keyboard works from the moment the lock screen is visible
   useLayoutEffect(() => { const k = e => { if (/^\d$/.test(e.key)) press(e.key); if (e.key === 'Backspace') setP(now.current.slice(0, -1)); }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); });
   const wait = S.sync.pending;
-  return html`<div class="lock"><h1>Kanakku</h1><div class="dots" role="img" aria-label=${p.length + ' of 4 digits'}>${[0, 1, 2, 3].map(i => html`<i class=${i < p.length ? 'on' : ''}></i>`)}</div>
+  return html`<div class="lock"><img src="icons/k-192.png" alt="" width="84" height="84" style="border:3px solid #ffffff55;border-radius:22px"/><h1>Kanakku</h1><div class="dots" role="img" aria-label=${p.length + ' of 4 digits'}>${[0, 1, 2, 3].map(i => html`<i class=${i < p.length ? 'on' : ''}></i>`)}</div>
     <p role="status" style="min-height:25px">${msg || 'Enter your PIN'}</p>
     <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => html`<button onClick=${() => press(d)}>${d}</button>`)}
       ${S.meta.bio ? html`<button aria-label="Use fingerprint" onClick=${bio}><${Icon} n="fingerprint-pattern"/></button>` : html`<span></span>`}<button onClick=${() => press(0)}>0</button><button aria-label="Delete digit" onClick=${() => setP(now.current.slice(0, -1))}><${Icon} n="delete"/></button></div>
