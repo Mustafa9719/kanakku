@@ -1,8 +1,8 @@
 // Checks the calculations behind the Future and Invest pages. Run: node tests/calc.test.mjs
 import assert from 'assert';
-import { dailyPool, drawPaths, simulate, monthReport, monthEnd, findings, flow, partsOf, isEveryday } from '../js/analysis.js';
+import { dailyPool, drawPaths, simulate, monthReport, monthEnd, findings, flow, partsOf, isEveryday, selfCheck } from '../js/analysis.js';
 import { outcome, needed, paidIn, periods, yearlyRate, holding, FACTS, PLACES } from '../js/invest.js';
-import { forecast, addDays, monthStats, today as now } from '../js/logic.js';
+import { forecast, addDays, addMonth, monthStats, coverBills, today as now } from '../js/logic.js';
 import { CATEGORIES } from '../js/defaults.js';
 const cats = new Map(CATEGORIES.map(c => [c.id, c])), close = (a, b, tol, m) => assert(Math.abs(a - b) <= tol, `${m}: ${a} is not near ${b}`);
 const spend = (date, amount, category_id = 'groceries', x = {}) => ({ id: date + amount + category_id + Math.random(), kind: 'expense', date, amount, category_id, note: 'x', ...x });
@@ -43,4 +43,30 @@ for (const k of ['gold', 'nifty', 'bank']) { const m = needed(k, 1000000, { lump
 assert.equal(needed('bank', 100, { lump: 1000, step: 0, years: 1 }), 0); assert(needed('gold', 1e6, { years: 10 }, 0, 'lo') > needed('gold', 1e6, { years: 10 }));
 const one = periods('gold', 10, 0); assert.equal(one.w, PLACES.gold.series.length - 120); assert.equal(FACTS.tax, .13);
 const day = n => addDays(now(), -n), acc = { id: 'f' }, h = holding(acc, [{ kind: 'transfer', amount: 10000, account_id: 'b', to_account_id: 'f', date: day(730) }, { kind: 'adjustment', amount: 2100, account_id: 'f', date: day(1) }], now()); assert.deepEqual([h.put, h.value, h.gain], [10000, 12100, 2100]); close(h.rate, 10, .05, '10% a year for two years');
+// a one-year plan is sold within 12 months: gold before tax, equity 20.8% on all of the gain, no free amount
+const g1 = outcome('gold', { monthly: 0, lump: 1e6, step: 0, years: 1 }), n1 = outcome('nifty', { monthly: 0, lump: 1e6, step: 0, years: 1 }); close(g1.mid, g1.before, .01, 'gold, one year'); close(n1.before - n1.mid, (n1.before - 1e6) * .208, 1, 'equity, one year');
+const r10 = outcome('gold', { monthly: 5000, lump: 0, step: 0, years: 10 }); close(yearlyRate({ monthly: 5000, lump: 0, step: 0, years: 10 }, r10.lo) * 100, r10.rates[1], .001, 'the yearly return belongs to the amount shown');
+
+// ---- reserve: moving money into your own deposit changes nothing in total, only how soon the reserve is needed
+const two = r => ({ ...r, items: [] }), R0 = rows.map(two), a0 = simulate({ paths: wpaths, start: 60000, rows: R0, spend: 48000 }), a1 = simulate({ paths: wpaths, start: 60000, rows: R0, spend: 48000, reserve: R0.map((_, i) => 5000 * i) }), a2 = simulate({ paths: wpaths, start: 60000, rows: R0, spend: 48000, reserve: R0.map((_, i) => 9000 * i) });
+assert.equal(a0.chance, a1.chance); assert.equal(a0.uses, a0.chance); assert(a1.uses > a1.chance && a2.uses > a1.uses); assert.deepEqual(a0.rows.map(x => x.mid), a2.rows.map(x => x.mid));
+// next month's salary paid on the last days of this month is not expected again
+const e0 = forecast({ ...args, spend: 0 }), e1 = forecast({ ...args, spend: 0, early: 50000 }); assert.equal(e0[1].income, 50000); assert.equal(e1[1].income, 0); assert.equal(e1[2].income, 50000);
+// untracked money is part of the real pace, but not of "everyday" lists
+close(dailyPool([...same, spend(T, 9000, 'untracked')], cats, T).perDay, 1100, .01, 'untracked');
+// the self-check uses only what was known then
+const long = Array.from({ length: 200 }, (_, i) => spend(addDays('2026-11-30', -i), 1000)), sc = selfCheck([...long, spend('2026-11-05', 90000)], cats, '2026-12'); assert.equal(sc.length, 4); assert(sc.slice(0, 3).every(x => x.inside)); assert.equal(sc[3].inside, false); close(sc[3].hi, 30000, 1, 'November was not known');
+
+// ---- bills covered by your own entries
+const rule = (id, freq, start, amount, category_id, x = {}) => ({ id, name: id, kind: 'expense', freq, start, amount, category_id, ...x }), own = (id, date, amount, category_id, x = {}) => ({ id, kind: 'expense', date, amount, category_id, note: '', ...x });
+const none = () => false, cov = (rules, list, until = '2027-02-15') => coverBills(rules, list, until, none);
+const rent = rule('Rent', 'monthly', '2027-01-02', 9000, 'rent');
+let v = cov([rent], [own('a', '2027-01-04', 9000, 'rent')]); assert.deepEqual([...v.keys()], ['r:Rent:2027-01-02']);
+assert.equal(cov([rent], [own('a', '2027-01-04', 9000, 'groceries')]).size, 0, 'another category'); assert.equal(cov([rent], [own('a', '2027-01-04', 12000, 'rent')]).size, 0, 'another amount'); assert.equal(cov([rent], [own('a', '2027-01-04', 12000, 'rent', { note: 'House rent' })]).size, 1, 'the name decides');
+assert.equal(cov([rule('Mother', 'monthly', '2027-01-01', 10000, 'parents')], [own('a', '2026-12-26', 10000, 'parents')]).size, 0, "December's payment does not tick January");
+assert.equal(cov([rent], [own('a', '2027-01-04', 9000, 'rent'), own('b', '2027-01-05', 9000, 'rent')]).size, 1, 'one bill, one payment'); assert.equal(cov([rent, { ...rent, id: 'Shop rent', name: 'Shop rent' }], [own('a', '2027-01-04', 9000, 'rent')]).size, 1, 'one payment, one bill');
+v = cov([rule('Function', 'once', '2027-01-31', 50000, 'gifts')], [own('a', '2027-01-20', 20000, 'eating_out', { tag: 'function' }), own('b', '2027-01-30', 12000, 'travel', { tag: 'Function ' })]); assert.deepEqual(v.get('p:Function:2027-01-31'), { spent: 32000, done: false, ids: ['a', 'b'] });
+v = cov([rule('Function', 'once', '2027-01-31', 50000, 'gifts')], [own('a', '2027-01-20', 49000, 'gifts', { tag: 'Function' })]); assert.equal(v.get('p:Function:2027-01-31').done, true);
+const partly = forecast({ ...args, from: '2027-01-10', spend: 0, rules: [rule('Function', 'once', '2027-01-31', 50000, 'gifts')], spent: () => 32000 }); assert.equal(partly[0].items[0].amount, -18000, 'only the rest is still to pay');
+v = coverBills([{ id: 'rd', name: 'RD', kind: 'transfer', freq: 'monthly', start: '2027-01-01', amount: 14000, account_id: 'b', to_account_id: 'rd' }], [{ id: 'x', kind: 'transfer', date: '2027-01-02', amount: 14000, account_id: 'c', to_account_id: 'rd' }], '2027-01-31', none); assert.equal(v.size, 1, 'transfers too');
 console.log('all calculations are right');

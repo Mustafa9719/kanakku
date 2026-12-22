@@ -18,8 +18,8 @@ export function useWidth() {
 }
 /** Lines over time. n points along the bottom. lines: [{ v: [], cls }], band: { lo: [], hi: [], at }, rules: [{ y, text }], names: [{ i, text }].
  *  Touch, drag or use the arrow keys to choose a point; the page shows its numbers above the chart, so a finger never hides them. */
-export function Plot({ n, lines, band, rules = [], names, marks = [], height = 210, label, sel, onSel, max }) {
-  const [ref, w] = useWidth(), all = [0, ...lines.flatMap(l => l.v), ...(band ? [...band.lo, ...band.hi] : []), ...rules.map(r => r.y)].filter(v => v != null);
+export function Plot({ n, lines, band, floor, rules = [], names, marks = [], height = 210, label, sel, onSel, max }) {
+  const [ref, w] = useWidth(), all = [0, ...lines.flatMap(l => l.v), ...(band ? [...band.lo, ...band.hi] : []), ...(floor || []), ...rules.map(r => r.y)].filter(v => v != null);
   const hi = max ?? Math.max(1, ...all), lo = Math.min(0, ...all), T = 10, B = 26, L = 46, R = 10, H = height;
   const x = i => L + (n > 1 ? i / (n - 1) : .5) * Math.max(1, w - L - R), y = v => T + (hi - Math.max(lo, Math.min(hi, v))) / (hi - lo || 1) * (H - T - B);
   const path = v => { let d = '', on = false; v.forEach((p, i) => { if (p == null) { on = false; return; } d += `${on ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p).toFixed(1)}`; on = true; }); return d; };
@@ -28,6 +28,7 @@ export function Plot({ n, lines, band, rules = [], names, marks = [], height = 2
   const key = e => { const s = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (s) { e.preventDefault(); onSel?.(Math.max(0, Math.min(n - 1, (sel ?? n - 1) + s))); } };
   return html`<div class="plot" ref=${ref} style=${`height:${H}px`}>${w > 0 && html`<svg width=${w} height=${H} role="img" aria-label=${label} tabindex=${onSel ? 0 : null} onKeyDown=${key} onPointerDown=${pick} onPointerMove=${e => (e.pointerType === 'mouse' || e.buttons) && pick(e)}>
     ${ticks(lo, hi).map(v => html`<g><line class=${v === 0 ? 'zero' : 'grid'} x1=${L} x2=${w - R} y1=${y(v)} y2=${y(v)}/><text x=${L - 6} y=${y(v) + 4} text-anchor="end">${v ? short(v) : '0'}</text></g>`)}
+    ${floor && html`<path class="floor" d=${floor.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join('') + `L${x(n - 1).toFixed(1)} ${y(0).toFixed(1)}L${x(0).toFixed(1)} ${y(0).toFixed(1)}Z`}/>`}
     ${area && html`<path class="band" d=${area}/>`}
     ${rules.map(r => html`<g><line class="rule" x1=${L} x2=${w - R} y1=${y(r.y)} y2=${y(r.y)}/><text class="onrule" x=${L + 4} y=${y(r.y) - 5}>${r.text}</text></g>`)}
     ${marks.map(m => html`<line class="mark" x1=${x(m)} x2=${x(m)} y1=${H - B} y2=${H - B - 7}/>`)}
@@ -48,10 +49,9 @@ export function Flow({ from, to, total, fmt, label }) {
     ${left.map(f => html`<rect class=${'fb ' + f.cls} x=${x1} y=${f.y} width=${bar} height=${Math.max(2, f.h - 2)} rx="2"/><text x=${x1 - 8} y=${f.y + f.h / 2 - 3} text-anchor="end">${f.name.split(' ').length > 2 ? html`<tspan x=${x1 - 8} dy="-14">From your</tspan><tspan x=${x1 - 8} dy="16">savings</tspan>` : f.name}</text><text class="amt" x=${x1 - 8} y=${f.y + f.h / 2 + 15} text-anchor="end">${fmt(f.v)}</text>`)}
   </svg>`}</div>`;
 }
-/** 100 small notes: how many of 100 possible years run short of money. */
-export function Hundred({ bad, label }) {
-  const n = Math.round(bad * 100), k = bad > 0 && n === 0 ? 1 : n;
-  return html`<div class="hund" role="img" aria-label=${label}>${Array.from({ length: 100 }, (_, i) => html`<i class=${i >= 100 - k ? 'no' : ''}></i>`)}</div>`;
+/** 100 small notes: of 100 possible years, how many run out of money (bad) and how many at least need the reserve (some). */
+export function Hundred({ bad, some = 0, label }) {
+  return html`<div class="hund" role="img" aria-label=${label}>${Array.from({ length: 100 }, (_, i) => html`<i class=${i >= 100 - bad ? 'no' : i >= 100 - some ? 'res' : ''}></i>`)}</div>`;
 }
 /** Poor to good, with the middle marked, on one shared scale. */
 export function Range({ rows, fmt, max }) {

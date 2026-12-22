@@ -19,13 +19,14 @@ export const FACTS = {
 export const BANK = y => y < 2 ? 6.5 : y < 3 ? 6.65 : y < 5 ? 6.3 : 6.05;       // SBI fixed deposits, from 15 Dec 2026
 export const PLACES = {
   gold: { name: 'Gold BeES', series: grow(GOLD, -FACTS.goldCost), cpi: CPI, from: GOLD_FROM, to: GOLD_TO, free: 0, cat: 'gold' },
-  nifty: { name: 'Nifty 50 fund', series: grow(NIFTY, FACTS.niftyDividend - FACTS.niftyCost), cpi: CPI.slice(skip), from: NIFTY_FROM, to: NIFTY_TO, free: FACTS.equityFree, cat: 'invest' },
+  nifty: { name: 'Nifty 50 fund', series: grow(NIFTY, FACTS.niftyDividend - FACTS.niftyCost), cpi: CPI.slice(skip), from: NIFTY_FROM, to: NIFTY_TO, free: FACTS.equityFree, soon: .208, cat: 'invest' },
   bank: { name: 'Bank deposit', rate: BANK, cat: 'deposit' },
   own: { name: 'Your own rate', cat: 'invest' },
 };
 const cleaned = p => ({ monthly: +p.monthly || 0, lump: +p.lump || 0, step: +p.step || 0, years: +p.years || 1 });
 export const paidIn = p => { let t = p.lump; for (let y = 0; y < p.years; y++) t += p.monthly * 12 * (1 + p.step / 100) ** y; return t; };
-const inHand = (v, paid, free) => v - Math.max(0, v - paid - free) * FACTS.tax;
+/** After tax. A plan of one year is sold within 12 months: equity funds pay 20% plus cess, gold is taxed at your own slab, which the app does not know. */
+const inHand = (v, paid, place, years) => years < 2 ? v - Math.max(0, v - paid) * (place.soon || 0) : v - Math.max(0, v - paid - place.free) * FACTS.tax;
 
 /** The slow part, done once per place, length and yearly raise: for every past period, what ₹1 at the start (one)
  *  and ₹1 a month (mon) became, year by year, and what those payments were worth in the prices of the first month. */
@@ -66,13 +67,13 @@ export function outcome(kind, plan_, ownRate = 0) {
   const { w, one, mon, buy, real } = periods(kind, years, step), ends = new Float64Array(w), hand = new Float64Array(w), today = new Float64Array(w), cost = new Float64Array(w);
   let below = 0, behind = 0, wi = 0, bi = 0;
   for (let i = 0; i < w; i++) {
-    const v = ends[i] = lump * one[years][i] + monthly * mon[years][i]; hand[i] = inHand(v, paid, place.free); today[i] = hand[i] * real[i]; cost[i] = lump + monthly * buy[i];
+    const v = ends[i] = lump * one[years][i] + monthly * mon[years][i]; hand[i] = inHand(v, paid, place, years); today[i] = hand[i] * real[i]; cost[i] = lump + monthly * buy[i];
     if (v < paid) below++; if (v * real[i] < cost[i]) behind++;
     if (v < ends[wi]) wi = i; if (v > ends[bi]) bi = i;
   }
   const at = i => [addMonth(place.from, i), addMonth(place.from, i + years * 12)], e = three(ends), h = three(hand);
   const line = one.map((_, y) => { const { lo, mid, hi } = three(one[y].map((o, i) => lump * o + monthly * mon[y][i])); return { lo, mid, hi }; });
-  return { paid, ...h, before: e.mid, real: three(today).mid, buy: three(cost).mid, periods: w, below: below / w, behind: behind / w, worst: at(wi), best: at(bi), line, rates: paid > 0 ? [e.min, e.lo, e.mid, e.hi, e.max].map(v => yearlyRate(plan, v) * 100) : null };
+  return { paid, ...h, before: e.mid, real: three(today).mid, buy: three(cost).mid, periods: w, below: below / w, behind: behind / w, worst: at(wi), best: at(bi), line, rates: paid > 0 ? [h.min, h.lo, h.mid, h.hi, h.max].map(v => yearlyRate(plan, v) * 100) : null };       // after costs and tax, like the amounts
 }
 /** Monthly amount needed to reach a target, in a middle (mid) or poor (lo) past period. */
 export function needed(kind, target, plan, ownRate = 0, which = 'mid') {
@@ -80,7 +81,7 @@ export function needed(kind, target, plan, ownRate = 0, which = 'mid') {
   const at = m => {
     if (!place.series) return outcome(kind, { ...p, monthly: m }, ownRate)[which];
     const { w, one, mon } = periods(kind, p.years, p.step), paid = paidIn({ ...p, monthly: m }), h = new Float64Array(w);
-    for (let i = 0; i < w; i++) h[i] = inHand(p.lump * one[p.years][i] + m * mon[p.years][i], paid, place.free);
+    for (let i = 0; i < w; i++) h[i] = inHand(p.lump * one[p.years][i] + m * mon[p.years][i], paid, place, p.years);
     return quantile(h.sort(), which === 'lo' ? .1 : .5);
   };
   if (at(0) >= target) return 0;

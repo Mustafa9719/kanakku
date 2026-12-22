@@ -1,7 +1,7 @@
 // Every pop-up form.
 import { html, useState, useEffect, useRef, Icon, Sheet, Field, Switch, Tabs, CatIcon, AccountSelect, openSheet, closeSheet, toast, fail, del, num } from './ui.js';
-import { S, save, uid, txns, cats, accounts, list, prefs, memo } from './store.js';
-import { today, rs, balances, nextDate, addDays, goalStats, r2, twin, dayName } from './logic.js';
+import { S, save, uid, txns, cats, accounts, list, prefs, memo, has, planNames } from './store.js';
+import { today, rs, balances, nextDate, addDays, goalStats, r2, twin, dayName, isPlan, dueDates, daysApart, coverBills } from './logic.js';
 import { ACCOUNT_TYPES } from './defaults.js';
 import { ICONS } from './icons.js';
 
@@ -45,7 +45,10 @@ export function EntryForm({ data }) {
   const same = isNew && num(f.amount) > 0 && f.date && (tab === 'expense' || tab === 'income') && f.category_id ? { ...f, id: '', amount: num(f.amount) } : null;
   const mine2 = same && twin(same, txns()), theirs = same && f.shared && twin(same, S.partner, 1), partner = (S.meta.members || []).find(m => m.user_id !== S.meta.user?.id)?.name || 'The other person';
   const warned = useRef(false);
-  const tags = memo('tags', () => [...new Set(txns().map(t => t.tag).filter(Boolean))]);
+  const tags = memo('tags', () => [...new Set(txns().map(t => t.tag).filter(x => x && !planNames().has(x.trim().toLowerCase())))]);
+  // Planned costs near this date. An entry marked as part of one stays outside the monthly limit.
+  const low = x => String(x || '').trim().toLowerCase(), rules = list('recurring').filter(r => r.kind === 'expense' && isPlan(r));
+  const near = tab === 'expense' && f.date ? rules.filter(r => low(r.name) === low(f.tag) || dueDates(r, addDays(f.date, 75), () => false).some(d => daysApart(d, f.date) <= 75)) : [], part = near.find(r => low(r.name) === low(f.tag));
 
   async function submit(e) {
     e?.preventDefault(); if (busy) return;
@@ -62,6 +65,7 @@ export function EntryForm({ data }) {
       tag: f.kind === 'expense' && f.tag.trim() || null, note: f.note.trim() || null, shared: f.kind === 'expense' && f.shared, flag: null, src: data.src || null, deleted_at: null };
     const live = !isNew && S.transactions.get(data.id);
     if (live && data.edited_at && live.edited_at !== data.edited_at && !warned.current) { warned.current = true; return setErr(`This entry was just changed on another device (now ${rs(Math.abs(live.amount), true)}). Save again to keep your version.`); }
+    if (isNew && row.kind === 'expense' && !row.tag) for (const id of coverBills(rules, [row], addDays(row.date, 45), has).keys()) row.tag = rules.find(r => id.startsWith(`p:${r.id}:`))?.name || null;      // clearly a planned cost
     let rows = row;
     if (isNew && split && f.kind === 'expense') {
       const s = num(share || 0), rest = r2(a - s);
@@ -100,7 +104,8 @@ export function EntryForm({ data }) {
       ${split && html`<div class="two"><${Field} label="With whom"><input id="who" autocomplete="off" placeholder="Ravi, Kumar" value=${who} onInput=${e => { setWho(e.target.value); setErr(''); }}/><//><${Field} label="My share"><input id="mine" inputmode="decimal" value=${share} onInput=${e => { setMine(e.target.value); setErr(''); }}/><//></div>
         <p class="dim small">${names.length && total ? `You paid ${rs(total, true)}. ${names.join(', ')} ${names.length === 1 ? 'owes' : 'owe'} you ${rs(total - (num(share) || 0), true)}. Only your share counts as spending.` : 'Enter the full amount you paid at the top.'}</p>`}`}
     ${tab === 'transfer' && html`<${Field} label="Date"><input id="date" type="date" value=${f.date} onInput=${e => up({ date: e.target.value })}/><//>`}
-    ${tab === 'expense' && html`<${Field} label="For (a person or vehicle, optional)"><input id="tag" list="tags" autocomplete="off" value=${f.tag} onInput=${e => up({ tag: e.target.value })}/><datalist id="tags">${tags.map(p => html`<option value=${p}/>`)}</datalist><//>
+    ${tab === 'expense' && html`${near.length > 0 && html`<${Field} label="Part of a planned cost?"><select id="part" value=${part ? part.name : ''} onChange=${e => up({ tag: e.target.value })}><option value="">No</option>${near.map(r => html`<option value=${r.name} selected=${r === part}>${r.name}</option>`)}</select><//>${part && html`<p class="dim small" style="margin-top:-10px">It stays outside your monthly limit and is taken off the planned ${rs(part.amount)}.</p>`}`}
+      <${Field} label="For (a person or vehicle, optional)"><input id="tag" list="tags" autocomplete="off" value=${part ? '' : f.tag} onInput=${e => up({ tag: e.target.value })}/><datalist id="tags">${tags.map(p => html`<option value=${p}/>`)}</datalist><//>
       <${Switch} id="shared" label="Shared: the other person can see this" on=${f.shared} set=${v => up({ shared: v })}/>`}
   <//>`;
 }
@@ -157,7 +162,7 @@ export function CategoryForm({ data }) {
 
 export function BillForm({ data }) {
   const isNew = !data.id;
-  const [f, setF] = useState(() => ({ name: '', kind: 'expense', freq: data.freq || 'monthly', auto: false, shared: false, account_id: accounts()[0]?.id, ...data, amount: data.amount ?? '', start: isNew ? data.start || today() : nextDate(data, id => S.transactions.has(id)) || data.start })), [err, setErr] = useState('');
+  const [f, setF] = useState(() => ({ name: '', kind: 'expense', freq: data.freq || 'monthly', auto: false, shared: false, account_id: accounts()[0]?.id, ...data, amount: data.amount ?? '', start: isNew ? data.start || today() : nextDate(data, has) || data.start })), [err, setErr] = useState('');
   const up = o => { setF(x => ({ ...x, ...o })); setErr(''); };
   const list_ = [...cats().values()].filter(c => (c.nature === 'income') === (f.kind === 'income') && !c.hidden);
   async function go() {
@@ -168,7 +173,10 @@ export function BillForm({ data }) {
     if (f.kind !== 'transfer' && !f.category_id) return setErr('Choose a category.');
     if (f.kind === 'transfer' && (!f.to_account_id || f.to_account_id === f.account_id)) return setErr('Choose two different accounts.');
     if (!f.start) return setErr('Choose the next date.');
-    try { await save({ recurring: { id: f.id || uid(), name: f.name.trim(), kind: f.kind, amount: a, account_id: f.account_id, to_account_id: f.kind === 'transfer' ? f.to_account_id : null, category_id: f.kind === 'transfer' ? null : f.category_id, person: null, freq: f.freq, start: f.start, auto: f.auto, shared: f.shared } });
+    const nm = f.name.trim(), planned = f.kind === 'expense' && isPlan(f), old = !isNew && isPlan(data) && data.name.trim().toLowerCase() !== nm.toLowerCase() ? data.name.trim().toLowerCase() : null;
+    if (planned && !planNames().has(nm.toLowerCase()) && txns().some(t => (t.tag || '').trim().toLowerCase() === nm.toLowerCase())) return setErr(`You already use "${nm}" for a person or vehicle. Add a word, such as "${nm} service".`);
+    const moved = old ? txns().filter(t => (t.tag || '').trim().toLowerCase() === old).map(t => ({ id: t.id, tag: nm })) : [];
+    try { await save({ ...(moved.length ? { transactions: moved } : {}), recurring: { id: f.id || uid(), name: f.name.trim(), kind: f.kind, amount: a, account_id: f.account_id, to_account_id: f.kind === 'transfer' ? f.to_account_id : null, category_id: f.kind === 'transfer' ? null : f.category_id, person: null, freq: f.freq, start: f.start, auto: f.auto, shared: f.shared } });
       const { postAuto, changed } = await import('./store.js'); if (await postAuto()) changed();
       closeSheet(); toast('Bill saved'); } catch (e) { setErr(e.message); }
   }
@@ -240,15 +248,16 @@ export function FilterForm({ data }) {
     <div class="two"><${Field} label="Lowest amount"><input inputmode="decimal" value=${f.min} onInput=${e => up({ min: e.target.value })}/><//><${Field} label="Highest amount"><input inputmode="decimal" value=${f.max} onInput=${e => up({ max: e.target.value })}/><//></div><//>`;
 }
 export function PlanForm({ data }) {
-  const [i, setI] = useState(data.income || ''), [s, setS] = useState(data.spend || ''), [err, setErr] = useState('');
+  const [i, setI] = useState(prefs().plan_income ?? ''), [s, setS] = useState(data.spend ?? ''), [err, setErr] = useState('');
   async function go() {
-    const a = num(i), b = num(s); if (!(a >= 0) || !(b >= 0)) return setErr('Enter both amounts as numbers.');
+    const a = i === '' ? null : num(i), b = num(s); if ((a !== null && !(a >= 0)) || !(b >= 0)) return setErr('Enter both amounts as numbers.');
     try { await save({ prefs: { id: 'main', plan_income: a, plan_spend: b } }); closeSheet(); toast('Plan updated'); } catch (x) { setErr(x.message); }
   }
   return html`<${Sheet} title="Plan amounts" footer=${html`<button class="btn main wide" onClick=${go}>Save amounts</button>`}>
     ${err && html`<p class="err" role="alert">${err}</p>`}
-    <${Field} label="Money coming in each month"><input id="pinc" data-focus inputmode="decimal" value=${i} onInput=${e => setI(e.target.value)}/><//>
+    <${Field} label="Money coming in each month"><input id="pinc" data-focus inputmode="decimal" placeholder=${data.auto ? `Automatic: ${rs(data.auto)}` : '0'} value=${i} onInput=${e => setI(e.target.value)}/><//>
+    <p class="dim small" style="margin-top:-10px">Leave it empty to follow your last three full months.</p>
     <${Field} label="Day-to-day spending each month"><input id="pspend" inputmode="decimal" value=${s} onInput=${e => setS(e.target.value)}/><//>
-    <p class="dim small">Day-to-day spending includes your monthly bills that count toward the limit. Use what you really spend, not what you hope to spend. Your recent months: ${data.recent.map(x => rs(x)).join(', ') || 'no full months yet'}.</p><//>`;
+    <p class="dim small">Day-to-day spending includes your monthly bills that count toward the limit. Use what you really spend, not what you hope to spend. Your recent months, one-time costs included: ${data.recent.map(x => rs(x)).join(', ') || 'no full months yet'}.</p><//>`;
 }
 export const FORMS = { plan: PlanForm, entry: EntryForm, account: AccountForm, category: CategoryForm, bill: BillForm, goal: GoalForm, goalMoney: GoalMoney, cap: CapForm, filter: FilterForm };

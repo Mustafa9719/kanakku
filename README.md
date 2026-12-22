@@ -39,6 +39,8 @@ A money tracker that works offline and syncs between devices. "Kanakku" is Tamil
 
 `node tests/calc.test.mjs` checks the calculations behind the Future and Invest pages.
 
+The Future page keeps two kinds of money apart: free money, and a reserve (deposits you can break, and an emergency fund). It also marks its own work: for each past month it guesses the spending from what was known before, and shows whether it was right.
+
 ## Change the app
 
 1. `npm install`, then `npm start`, and open http://localhost:4173

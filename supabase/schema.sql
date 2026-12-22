@@ -202,7 +202,9 @@ grant select on public.members to authenticated;
 create or replace view public.v_spending with (security_invoker = true) as
   select t.user_id, date_trunc('month', t.date)::date as month, t.date, t.amount,
          coalesce(c.name, t.cat_label, 'Other') as category, coalesce(c.grp, 'Other') as grp,
-         coalesce(c.nature, 'want') as nature, (coalesce(c.outside_cap, false) or t.id like 'p:%') as outside_cap,   -- 'p:' = planned big cost
+         coalesce(c.nature, 'want') as nature, (coalesce(c.outside_cap, false) or t.id like 'p:%'              -- 'p:' = planned big cost, paid with its button
+           or exists (select 1 from public.recurring r where r.user_id = t.user_id and r.kind = 'expense' and r.freq in ('once','quarterly','yearly')
+                      and lower(trim(r.name)) = lower(trim(t.tag)))) as outside_cap,     -- or an entry marked with the name of a planned cost
          t.note, t.tag
   from public.transactions t
   left join public.categories c on c.user_id = t.user_id and c.id = t.category_id

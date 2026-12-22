@@ -92,6 +92,7 @@ export function transform(raw, setup = {}, learned = new Map()) {
   return { accounts, txns, version: raw.version || 0 };
 }
 
+const tagOf = (e, t) => t.tag ?? e.tag ?? null;        // a mark added in the app survives the next import
 const FIELDS = ['kind', 'amount', 'date', 'account_id', 'to_account_id', 'category_id', 'person', 'tag', 'note', 'flag'];
 /** Compare with existing entries. Entries you edited in the app are never overwritten by an older backup. */
 export function plan(out, existing, lastVersion = 0) {
@@ -113,8 +114,8 @@ export function plan(out, existing, lastVersion = 0) {
       if (mine.get(k)) { mine.set(k, mine.get(k) - 1); res.twins++; continue; }
       res.add.push(t);
     } else if (e.src !== 'mm') res.kept++;
-    else if (e.deleted_at || FIELDS.some(f => (e[f] ?? null) !== (t[f] ?? null) && !(t.guess && (f === 'flag' || (f === 'category_id' && e[f] === t.guess))))) 
-      res.change.push({ ...t, shared: e.shared, edited_at: e.edited_at > t.edited_at ? e.edited_at : t.edited_at });
+    else if (e.deleted_at || FIELDS.some(f => (e[f] ?? null) !== (f === 'tag' ? tagOf(e, t) : t[f] ?? null) && !(t.guess && (f === 'flag' || (f === 'category_id' && e[f] === t.guess))))) 
+      res.change.push({ ...t, shared: e.shared, tag: tagOf(e, t), edited_at: e.edited_at > t.edited_at ? e.edited_at : t.edited_at });
     else res.same++;
   }
   // Deleted in Money Manager since the last import, and never edited here

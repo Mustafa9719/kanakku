@@ -5,4 +5,4 @@ http.createServer((q, r) => {
   let f = path.join(root, decodeURIComponent(new URL(q.url, 'http://x').pathname)); if (f.endsWith('/')) f += 'index.html';
   if (!f.startsWith(root) || !fs.existsSync(f)) { r.writeHead(404); return r.end(); }
   r.writeHead(200, { 'content-type': T[f.split('.').pop()] || 'text/plain', 'cache-control': 'no-store' }); fs.createReadStream(f).pipe(r);
-}).listen(4173);
+}).listen(+process.env.PORT || 4173);

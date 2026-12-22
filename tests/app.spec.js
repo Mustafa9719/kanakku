@@ -202,6 +202,75 @@ test('bills still due are kept aside from the daily amount', async ({ page }) =>
   await page.goto('/#home'); await expect(page.locator('.hero')).toContainText('₹3,000 a day for 10 more days'); await expect(page.locator('.hero')).toContainText('₹10,000 of this is for bills still due');
 });
 
+// ---- bills, planned costs and the reserve
+const bill = (id, x) => ({ id, name: id, kind: 'expense', account_id: 'bank', to_account_id: null, person: null, auto: false, shared: false, ...x });
+const put = (page, rows, table = 'transactions') => page.evaluate(async ([rows, table]) => { const { putRaw, done, postAuto } = await import('/js/store.js'); const b = { kind: 'expense', account_id: 'bank', to_account_id: null, category_id: null, person: null, tag: null, note: null, shared: false, flag: null, src: null, edited_at: '2026-01-01T00:00:00.000Z', deleted_at: null, dirty: 1 }; await putRaw(table, rows.map(r => ({ ...(table === 'transactions' ? b : { edited_at: b.edited_at, deleted_at: null, dirty: 1 }), ...r }))); await postAuto(); await done(); }, [rows, table]);
+test('a bill is due once: imported, typed, automatic, skipped and undone', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2027, 0, 10, 10)); await page.goto('/'); await page.waitForSelector('.hero');
+  await put(page, [bill('Rent', { amount: 9000, category_id: 'rent', freq: 'monthly', start: '2027-01-02' }), bill('Mother', { amount: 10000, category_id: 'parents', freq: 'monthly', start: '2027-01-01' })], 'recurring');
+  const dueBox = page.locator('section', { has: page.getByRole('heading', { name: 'Due soon' }) }); await expect(dueBox).toContainText('Rent'); await expect(dueBox).toContainText('Mother');
+  await put(page, [{ id: 'mm:1', src: 'mm', amount: 9000, date: '2027-01-03', category_id: 'rent', note: 'House' }, { id: 'mm:2', src: 'mm', amount: 10000, date: '2026-12-26', category_id: 'parents' }]);      // rent for January, and the December money for mother
+  await expect(dueBox).not.toContainText('Rent'); await expect(dueBox).toContainText('Mother');
+  await page.getByRole('button', { name: 'Skip Mother this time' }).click(); await expect(dueBox).toHaveCount(0); await page.getByRole('button', { name: 'Undo' }).click(); await expect(dueBox).toContainText('Mother');      // undo a skip: due again, not paid
+  expect(await page.evaluate(async () => (await import('/js/store.js')).txns().length)).toBe(2);
+  await put(page, [bill('Net', { amount: 700, category_id: 'mobile', freq: 'monthly', start: '2027-01-05', auto: true })], 'recurring'); await put(page, [{ id: 'mm:3', src: 'mm', amount: 9000, date: '2027-01-09', category_id: 'medical' }]);
+  expect(await page.evaluate(async () => (await import('/js/store.js')).txns().filter(t => t.category_id === 'mobile').length)).toBe(1);
+  await page.evaluate(async () => { const { save } = await import('/js/store.js'); await save({ transactions: { id: 'mm:1', deleted_at: new Date().toISOString() } }); }); await expect(dueBox).toContainText('Rent');      // the payment was deleted, so the bill is open again
+});
+test('a bill added automatically is not added again when your import already has it', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2027, 0, 1, 10)); await page.goto('/'); await page.waitForSelector('.hero'); await put(page, [{ id: 'mm:1', src: 'mm', amount: 9000, date: '2027-01-01', category_id: 'rent', note: 'Rent' }]);
+  await put(page, [bill('Rent', { amount: 9000, category_id: 'rent', freq: 'monthly', start: '2027-01-02', auto: true })], 'recurring'); await page.clock.setFixedTime(new Date(2027, 0, 12, 10)); await page.reload(); await page.waitForSelector('.hero');
+  expect(await page.evaluate(async () => (await import('/js/store.js')).txns().filter(t => t.category_id === 'rent').map(t => t.id))).toEqual(['mm:1']);
+});
+test('a planned cost paid in parts stays outside the limit, in the app and in the database', async ({ browser }) => {
+  const s = await server(), p = await device(browser, s, 'u1@x.com'); await p.clock.setFixedTime(new Date(Date.now())); await home(p);
+  const day = await p.evaluate(async () => (await import('/js/logic.js')).today()), first = day.slice(0, 7);
+  await p.evaluate(async () => { const { save } = await import('/js/store.js'); await save({ prefs: { id: 'main', cap: 40000 } }); });
+  await p.evaluate(async d => { const { save } = await import('/js/store.js'); await save({ recurring: { id: 'fn', name: 'Big function', kind: 'expense', amount: 50000, category_id: 'gifts', account_id: 'bank', to_account_id: null, person: null, freq: 'once', start: d, auto: false, shared: false } }); }, day);
+  await p.getByRole('button', { name: 'Add', exact: true }).click(); await p.fill('#amount', '20000'); await p.fill('#note', 'Hall'); await p.getByRole('button', { name: 'Show all' }).click(); await p.getByRole('button', { name: 'Eating out', exact: true }).click(); await p.selectOption('#part', 'Big function'); await expect(p.getByText('stays outside your monthly limit')).toBeVisible(); await p.getByRole('button', { name: 'Save entry' }).click(); await expect(p.getByRole('dialog')).toHaveCount(0);
+  await expect(p.locator('.hero .big')).toHaveText('₹40,000'); await expect(p.getByText('₹20,000 of ₹50,000 spent')).toBeVisible();
+  await add(p, 500, 'Groceries', 'Milk'); await expect(p.locator('.hero .big')).toHaveText('₹39,500'); await now(p);
+  const v = (await s.sql(`select spent::float s, inside_limit::float c from v_monthly where to_char(month,'YYYY-MM')='${first}'`))[0]; expect([v.s, v.c]).toEqual([20500, 500]);      // SQL agrees
+  await p.goto('http://localhost:4173/#bills'); await p.getByRole('button', { name: /Big function/ }).first().click(); await p.fill('#bname', 'Family function'); await p.getByRole('button', { name: 'Save', exact: true }).click(); await expect(p.getByText('Bill saved')).toBeVisible(); await home(p); await expect(p.locator('.hero .big')).toHaveText('₹39,500');      // renamed: its entries follow
+  await p.getByRole('button', { name: 'Done' }).click(); await expect(p.getByText('of ₹50,000 spent')).toHaveCount(0); await expect(p.locator('.hero .big')).toHaveText('₹39,500');
+});
+test('import marks a planned cost, and the mark survives the next import', async ({ page }) => {
+  await page.goto('/'); await page.waitForSelector('.hero'); const r = await page.evaluate(async () => {
+    const { plan } = await import('/js/importer.js'), t = { id: 'mm:1', kind: 'expense', amount: 12900, date: '2026-10-02', account_id: 'bank', to_account_id: null, category_id: 'vehicle_ins', person: null, tag: null, note: 'Policy', flag: null, src: 'mm', edited_at: '2026-10-02T00:00:00.000Z' };
+    const have = new Map([['mm:1', { ...t, tag: 'Car insurance' }]]), same = plan({ txns: [t], version: 1 }, have, 0), other = plan({ txns: [{ ...t, amount: 13000 }], version: 1 }, have, 0); return [same.same, same.change.length, other.change[0].tag]; });
+  expect(r).toEqual([1, 0, 'Car insurance']);
+});
+test('entries that name a planned cost are offered, added with one tap, and can be taken back', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2027, 1, 3, 10)); await page.goto('/'); await page.waitForSelector('.hero'); await put(page, [bill('Big function (home)', { amount: 50000, category_id: 'gifts', freq: 'once', start: '2027-01-31' })], 'recurring');
+  await put(page, [{ id: 'mm:1', src: 'mm', amount: 21000, date: '2027-01-30', category_id: 'eating_out', note: 'Function food' }, { id: 'mm:2', src: 'mm', amount: 9000, date: '2027-01-31', category_id: 'travel', note: 'function van' }, { id: 'mm:3', src: 'mm', amount: 300, date: '2027-01-31', category_id: 'eating_out', note: 'Dinner' }]);
+  await page.locator('.hint').click(); await expect(page.getByText('₹30,000 of ₹50,000 spent')).toBeVisible(); await expect(page.locator('.hint')).toHaveCount(0);
+  const s = () => page.evaluate(async () => { const { stats } = await import('/js/data.js'), { S } = await import('/js/store.js'); return [stats('2027-01').capped, S.transactions.get('mm:1').src]; }); expect(await s()).toEqual([300, 'mm']);      // still linked to Money Manager
+  await page.getByRole('button', { name: 'Undo' }).click(); await expect(page.locator('.hint')).toBeVisible(); expect((await s())[0]).toBe(30300);
+});
+test('money moved into a deposit is reserve, not spending', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 22, 10)); await page.goto('/'); await page.waitForSelector('.hero'); await history_(page);
+  await put(page, [{ id: 'rd', name: 'My RD', type: 'deposit', sort: 5, hidden: false }, { id: 'adv', name: 'House advance', type: 'deposit', sort: 6, hidden: false }], 'accounts');
+  await put(page, [...['2026-09-03', '2026-10-03', '2026-11-03'].map((date, i) => ({ id: 'rd' + i, kind: 'transfer', amount: 14000, date, to_account_id: 'rd' })), { id: 'adv1', kind: 'transfer', amount: 20000, date: '2026-10-05', to_account_id: 'adv' }]);
+  await page.goto('/#plan'); await expect(page.locator('#wsave')).toHaveValue('14000'); await expect(page.getByText('you would need your reserve (My RD)')).toBeVisible();
+  const look = () => page.evaluate(async () => { const { future } = await import('/js/data.js'), a = future(), b = future({ save: 0 }); return { lasts: [a.sim.chance, b.sim.chance], uses: [a.sim.uses, b.sim.uses], end: [a.sim.rows[12].mid, b.sim.rows[12].mid], kept: [a.kept, a.rows[1].kept, a.rows[2].kept] }; }), x = await look();
+  expect(x.lasts[0]).toBe(x.lasts[1]); expect(x.end[0]).toBe(x.end[1]); expect(x.uses[0]).toBeGreaterThan(x.uses[1]); expect(x.kept).toEqual([42000, 70000, 84000]);      // 14,000 is still due this month
+  await page.locator('.sws .sw', { hasText: 'House advance' }).click(); await expect.poll(async () => (await look()).kept[0]).toBe(62000); await page.reload(); await expect(page.locator('.hund')).toBeVisible(); await expect.poll(async () => (await look()).kept[0]).toBe(62000);
+});
+test('saving one plan amount leaves the other automatic', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 22, 10)); await page.goto('/'); await page.waitForSelector('.hero'); await history_(page); await page.goto('/#plan'); await page.locator('#wspend').fill('31000'); await page.getByRole('button', { name: 'Use ₹31,000 as my plan' }).click(); await expect(page.getByText('Saved to your plan')).toBeVisible();
+  await page.getByRole('button', { name: 'Change amounts' }).click(); await expect(page.locator('#pinc')).toHaveValue(''); await expect(page.locator('#pinc')).toHaveAttribute('placeholder', 'Automatic: ₹60,000'); await page.getByRole('button', { name: 'Save amounts' }).click();
+  expect(await page.evaluate(async () => { const { S } = await import('/js/store.js'), p = S.prefs.get('main'); return [p.plan_income ?? null, p.plan_spend]; })).toEqual([null, 31000]);
+});
+test('invest: monthly and first payment both reach the bills, and are not counted twice', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 22, 10)); await page.goto('/'); await page.waitForSelector('.hero'); await history_(page); await page.goto('/#invest'); await page.fill('#imonthly', '1000'); await page.fill('#ilump', '3000');
+  const line = () => page.locator('.panel [role=status] + p').innerText(), before = await line();
+  await page.getByRole('button', { name: 'Add the monthly part' }).click(); await expect(page.locator('#bamount')).toHaveValue('1000'); await page.getByRole('button', { name: 'Save', exact: true }).click(); await expect(page.getByText('Your bills already hold ₹1,000 a month')).toBeVisible(); expect(await line()).toBe(before);
+  await page.getByRole('button', { name: 'Add the first payment' }).click(); await expect(page.locator('#bname')).toHaveValue('Gold BeES, first payment'); await expect(page.locator('#bfreq')).toHaveValue('once');
+  await page.getByRole('button', { name: 'Close' }).click(); await page.locator('#iyears').fill('1'); await expect(page.getByText('taxed at your income tax slab, which is not taken off here')).toBeVisible();
+  await page.fill('#imonthly', '0'); await page.fill('#ilump', '40'); await expect(page.locator('.huge')).not.toHaveText('about ₹0');
+  await page.clock.setFixedTime(new Date(2028, 5, 1)); await page.reload(); await expect(page.getByText('These rates are old.')).toBeVisible();
+});
+
 const st = p => ({
   act: (seed, n) => p.evaluate(async ([seed, n]) => {               // n random things a person might do
     const { S, save, uid, txns, putRaw } = await import('/js/store.js'); let x = seed; const rnd = k => (x = x * 48271 % 2147483647) % k;

@@ -1,7 +1,7 @@
 // Everything lives in memory for speed, and every change is written to the phone's own
 // database (IndexedDB) before the screen updates. "dirty" rows are waiting to be synced.
 import { CATEGORIES, ACCOUNTS } from './defaults.js';
-import { today, dueDates, occId, parse } from './logic.js';
+import { today, dueDates, occId, parse, addDays, isPlan, coverBills } from './logic.js';
 
 export const TABLES = ['accounts', 'categories', 'transactions', 'recurring', 'goals', 'goal_entries', 'prefs'];
 const SEED = '2000-01-01T00:00:00.000Z';       // default rows look "old", so your real edits always win
@@ -63,7 +63,7 @@ export async function save(changes, { restoring = false } = {}) {
     const old = S[t].get(r.id);
     const at = Math.max(now, old ? Date.parse(old.edited_at) + 1 : 0);   // a slow clock never loses to itself
     const row = { deleted_at: null, ...old, ...r, edited_at: new Date(at).toISOString(), dirty: 1 };
-    delete row.bad;                                   // edited, so the server may accept it now
+    delete row.bad; delete row.plan;                  // edited, so the server may accept it now; plan is worked out, never stored
     if (row.src === 'mm' && !restoring) row.src = 'mm-edited';
     if (t === 'transactions') row.cat_label = S.categories.get(row.category_id)?.name || null;
     return row;
@@ -99,19 +99,34 @@ export const uid = () => crypto.randomUUID();
 const cache = new Map();
 const memo = (k, f) => { if (!cache.has(k)) cache.set(k, f()); return cache.get(k); };
 const live = t => [...S[t].values()].filter(r => !r.deleted_at);
-export const txns = () => memo('tx', () => live('transactions').sort((a, b) => b.date.localeCompare(a.date) || b.edited_at.localeCompare(a.edited_at)));
+/** Names of planned costs, also finished ones. An entry marked with such a name belongs to that cost and stays outside the monthly limit. */
+export const planNames = () => memo('plann', () => new Set([...S.recurring.values()].filter(r => r.kind === 'expense' && isPlan(r)).map(r => String(r.name).trim().toLowerCase())));
+export const txns = () => memo('tx', () => { const p = planNames(); return live('transactions').map(t => p.size && t.kind === 'expense' && t.tag && p.has(t.tag.trim().toLowerCase()) ? { ...t, plan: true } : t).sort((a, b) => b.date.localeCompare(a.date) || b.edited_at.localeCompare(a.edited_at)); });
 export const cats = () => memo('cat', () => new Map(live('categories').sort((a, b) => a.sort - b.sort).map(c => [c.id, c])));
 export const accounts = () => memo('acc', () => live('accounts').sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)));
 export const list = t => memo('l' + t, () => live(t).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || String(a.name || a.date).localeCompare(b.name || b.date)));
 export const prefs = () => S.prefs.get('main') || {};
 export { memo };
 
+/** Marks entries as part of a planned cost. Imported ones stay linked to Money Manager. */
+export async function markAs(ids, tag) {
+  const now = new Date().toISOString(), rows = ids.map(id => S.transactions.get(id)).filter(Boolean).map(t => ({ ...t, tag, edited_at: now > t.edited_at ? now : t.edited_at, dirty: 1 }));
+  if (rows.length) { await putRaw('transactions', rows); await done(); saveHook?.(); }
+  return rows.length;
+}
+/** Bills covered by your own entries. Worked out from the entries each time, so correcting or deleting one corrects this too. */
+const exists = id => { const t = S.transactions.get(id); return !!t && t.src !== 'matched'; };       // 'matched' marks come from version 5 and 6
+export const covered = () => memo('cover', () => coverBills(list('recurring'), txns(), addDays(today(), 45), exists));
+export const has = id => exists(id) || !!covered().get(id)?.done;
+export const spentOn = id => covered().get(id)?.spent || 0;
+
 /** Repeating entries marked "add automatically". The fixed id stops two devices adding the same one twice. */
 export async function postAuto() {
+  cache.clear();                                      // rows may have arrived without a redraw
   const rows = [];
   for (const r of live('recurring')) if (r.auto)
-    for (const d of dueDates(r, today(), id => S.transactions.has(id))) rows.push(fromRule(r, d));
-  if (rows.length) { await putRaw('transactions', rows); }
+    for (const d of dueDates(r, today(), has)) rows.push(fromRule(r, d));
+  if (rows.length) { await putRaw('transactions', rows); cache.clear(); }
   return rows.length;
 }
 export const fromRule = (r, d) => ({

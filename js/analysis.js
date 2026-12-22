@@ -1,19 +1,21 @@
 // Looks for patterns in your spending, and replays your own days to see how the next year could go.
 // Pure calculations: no screen, no database.
-import { r2, sum, monthOf, addMonth, daysIn, addDays, parse, median } from './logic.js';
+import { r2, sum, monthOf, addMonth, daysIn, addDays, parse, median, planned, monthStats } from './logic.js';
 import { LUMPY } from './defaults.js';
 
 const nat = (t, cats) => t.kind !== 'expense' ? null : (cats.get(t.category_id)?.nature || 'want');
 export const isSpend = (t, cats) => { const n = nat(t, cats); return n === 'need' || n === 'want'; };
 /** Counts toward the monthly limit. Same rule as monthStats. */
-export const isCapped = (t, cats) => isSpend(t, cats) && !cats.get(t.category_id)?.outside_cap && !t.id?.startsWith('p:');
+export const isCapped = (t, cats) => isSpend(t, cats) && !cats.get(t.category_id)?.outside_cap && !planned(t);
 /** Everyday spending: inside the limit, without one-time things such as furniture, repairs and insurance. */
 export const isEveryday = (t, cats) => isCapped(t, cats) && !LUMPY.has(t.category_id) && t.category_id !== 'untracked';
 export const quantile = (sorted, p) => { if (!sorted.length) return 0; const k = (sorted.length - 1) * p, f = Math.floor(k), c = Math.min(sorted.length - 1, f + 1); return sorted[f] + (sorted[c] - sorted[f]) * (k - f); };
 
+/** Untracked money was spent too, so it belongs to your real pace even though nobody knows on what. */
+const inPace = (t, cats) => isEveryday(t, cats) || (t.category_id === 'untracked' && isCapped(t, cats));
 /** One total per day, oldest first, for the last `days` days that have been recorded. */
 export function dailyPool(txns, cats, today, days = 90) {
-  const rows = txns.filter(t => t.date <= today && isEveryday(t, cats));
+  const rows = txns.filter(t => t.date <= today && inPace(t, cats));
   if (!rows.length) return { days: [], from: null, to: null, perDay: 0, enough: false };
   let first = rows[0].date, to = rows[0].date; const by = new Map();
   for (const t of rows) { if (t.date < first) first = t.date; if (t.date > to) to = t.date; by.set(t.date, (by.get(t.date) || 0) + +t.amount); }
@@ -49,22 +51,36 @@ export function drawPaths(pool, parts, runs = RUNS, seed = 2026) {
   }
   return { U, X, M, runs };
 }
-/** rows: the forecast (income, items) of each month. Returns low / middle / high month ends and the chance of running short. */
-export function simulate({ paths, start, rows, spend, surprise = 0, extra = [] }) {
-  const { U, X, M, runs } = paths, pot = new Float64Array(runs).fill(start), low = new Float64Array(runs).fill(Infinity), out = [];
-  let short = 0; const dead = new Uint8Array(runs);
+/** rows: income and items of each month (items without moves into your own reserve). start: free money plus reserve.
+ *  reserve: how much of it is reserve at the end of each month, such as a deposit you can break or an emergency fund.
+ *  Returns low / middle / high month ends, the chance of running out, and the chance of needing the reserve. */
+export function simulate({ paths, start, rows, spend, surprise = 0, reserve = [] }) {
+  const { U, X, M, runs } = paths, pot = new Float64Array(runs).fill(start), low = new Float64Array(runs).fill(Infinity), dead = new Uint8Array(runs), dip = new Uint8Array(runs), out = [];
+  let short = 0, uses = 0;
   for (let i = 0; i < M; i++) {
-    const fixed = rows[i].income + sum(rows[i].items, x => x.amount) - (extra[i] || 0);
+    const fixed = rows[i].income + sum(rows[i].items, x => x.amount), keep = Math.max(0, reserve[i] || 0);
     for (let r = 0; r < runs; r++) {
       const v = pot[r] += fixed - U[r * M + i] * spend - X[r * M + i] * surprise;
       if (v < low[r]) low[r] = v;
       if (v < 0 && !dead[r]) { dead[r] = 1; short++; }
+      if (v < keep && !dip[r]) { dip[r] = 1; uses++; }
     }
     const s = Float64Array.from(pot).sort();
-    out.push({ month: rows[i].month, lo: quantile(s, .1), mid: quantile(s, .5), hi: quantile(s, .9), short: short / runs });
+    out.push({ month: rows[i].month, lo: quantile(s, .1), mid: quantile(s, .5), hi: quantile(s, .9), short: short / runs, uses: Math.max(short, uses) / runs });
   }
   const ls = Float64Array.from(low).sort();
-  return { rows: out, chance: short / runs, low: { lo: quantile(ls, .1), mid: quantile(ls, .5) } };
+  return { rows: out, chance: short / runs, uses: Math.max(short, uses) / runs, low: { lo: quantile(ls, .1), mid: quantile(ls, .5) } };
+}
+/** Marks its own work: stand at the start of each past month, use only what was known then, and compare with what really happened. */
+export function selfCheck(txns, cats, month, n = 4) {
+  const out = [];
+  for (let k = n; k >= 1; k--) {
+    const m = addMonth(month, -k), eve = addDays(m + '-01', -1), known = txns.filter(t => t.date <= eve), pool = dailyPool(known, cats, eve), days = daysIn(m);
+    if (!pool.enough) continue;
+    const once = pastSurprises(known, cats, m), p = drawPaths(pool, [{ days, of: days }], 1000, 11), s = Array.from(p.U, (u, i) => u * pool.perDay * days + p.X[i] * once).sort((a, b) => a - b), real = monthStats(txns, cats, m).capped;
+    out.push({ month: m, lo: quantile(s, .1), mid: quantile(s, .5), hi: quantile(s, .9), real, inside: real >= quantile(s, .1) && real <= quantile(s, .9) });
+  }
+  return out;
 }
 /** How this month could end, from what is already spent. */
 export function monthEnd(pool, spent, daysLeft, runs = 1000) {
@@ -85,9 +101,9 @@ export function monthReport(txns, cats, month, day) {
     const d = +t.date.slice(8), a = +t.amount, cap = isCapped(t, cats), ev = isEveryday(t, cats), id = cats.has(t.category_id) ? t.category_id : 'other';
     if (cap) cum.get(m)[d] += a;
     if (m === month) {
-      if (d > day) continue;
       const k = (t.note || '').trim().toLowerCase(), c = items.get(id) || items.set(id, new Map()).get(id), x = c.get(k) || c.set(k, { key: k, name: t.note?.trim() || 'No note', n: 0, v: 0 }).get(k);
       x.n++; x.v += a;
+      if (d > day) continue;                    // dated later, such as a bill entered early
       if (ev) { now.set(id, (now.get(id) || 0) + a); const z = size.find(s => a >= s.lo && a < s.hi); z.n++; z.v += a; if (!biggest || a > biggest.amount) biggest = t; }
     } else { seen.add(m); if (ev && d <= day) was.set(id, (was.get(id) || 0) + a); }
   }

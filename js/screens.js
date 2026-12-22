@@ -1,8 +1,9 @@
-import { html, useState, useEffect, num, A, Icon, Top, Tabs, Switch, Field, Entry, CatIcon, openSheet, set, go, toast, fail, saveFile, titleOf } from './ui.js';
-import { S, TABLES, txns, cats, accounts, list, prefs, save, putRaw, done, setMeta, fromRule, backup, restore, csv, eraseDevice, uid } from './store.js';
-import { rs, sum, today, monthOf, monthName, addMonth, daysIn, dayName, balances, people, goalStats, dueDates, nextDate, addDays, r2, KINDS, median, isPlan, twin } from './logic.js';
+import { html, useState, useEffect, A, Icon, Top, Tabs, Switch, Field, Entry, CatIcon, openSheet, set, go, toast, fail, saveFile, titleOf } from './ui.js';
+import { S, TABLES, txns, cats, accounts, list, prefs, save, putRaw, done, setMeta, fromRule, markAs, backup, restore, csv, eraseDevice, uid } from './store.js';
+import { rs, sum, today, monthOf, monthName, addMonth, daysIn, dayName, balances, people, goalStats, dueDates, nextDate, addDays, r2, KINDS, median, isPlan, twin, coverBills } from './logic.js';
 import { ACCOUNT_TYPES, READY } from './defaults.js';
-import { stats, bal, has, due, other, flagged, planData, mon } from './data.js';
+import { isEveryday } from './analysis.js';
+import { stats, bal, has, due, other, flagged, outlook, mon } from './data.js';
 import { configured, signIn, signOut, sync } from './sync.js';
 import { setPin, checkPin, bioPossible, bioAdd } from './lock.js';
 
@@ -20,7 +21,7 @@ export function Home() {
   const m = monthOf(today()), s = stats(m), cap = +prefs().cap || 0, left = r2(cap - s.capped), days = daysIn(m) - +today().slice(8) + 1;
   const dues = due(addDays(today(), 7)), fl = flagged().length, recent = txns().filter(t => t.date <= today()).slice(0, 6), goals = list('goals');
   const kept = sum(list('recurring').filter(r => r.kind === 'expense' && !isPlan(r) && !cats().get(r.category_id)?.outside_cap && ['need', 'want'].includes(cats().get(r.category_id)?.nature)), r => r.amount * dueDates(r, `${m}-${daysIn(m)}`, has).length), free = r2(left - kept);
-  const over = Object.entries(s.byCat).map(([id, v]) => ({ c: cats().get(id), v })).filter(x => x.c?.budget && x.v >= x.c.budget * .9), pl = list('recurring').length ? planData() : null;
+  const over = Object.entries(s.byCat).map(([id, v]) => ({ c: cats().get(id), v })).filter(x => x.c?.budget && x.v >= x.c.budget * .9), pl = list('recurring').length ? outlook() : null;
   const stale = ['off', 'signedout'].includes(S.sync.state) && txns().length > 20 && (!S.meta.backed || S.meta.backed < addDays(today(), -30)) && !self.PREVIEW;
   const b = bal(), ready = sum(accounts().filter(a => READY.includes(a.type)), a => b[a.id]);
   const need = median([-1, -2, -3].map(i => stats(addMonth(m, i))).filter(x => x.need > 0).map(x => x.need)), partner = other() || 'Partner';
@@ -28,7 +29,7 @@ export function Home() {
   const pay = async (d, skip, sure) => {
     const row = fromRule(d.r, d.date), old = !skip && !sure && twin(row, txns(), 7);
     if (old) return toast(`${rs(old.amount)} is already saved on ${dayName(old.date)}`, 'Add anyway', () => pay(d, false, true));
-    try { await save({ transactions: { ...row, date: skip ? d.date : (d.date > today() ? today() : d.date), deleted_at: skip ? new Date().toISOString() : null } }); toast(skip ? `${d.r.name} skipped this time` : `${d.r.name}: ${rs(d.r.amount)} saved`, skip ? 'Undo' : 'Change amount', () => skip ? save({ transactions: { id: row.id, deleted_at: null } }).then(() => openSheet('entry', S.transactions.get(row.id))).catch(fail) : openSheet('entry', S.transactions.get(row.id))); } catch (e) { fail(e); }
+    try { await save({ transactions: { ...row, date: skip ? d.date : (d.date > today() ? today() : d.date), deleted_at: skip ? new Date().toISOString() : null } }); toast(skip ? (d.spent ? `${d.r.name} is done` : `${d.r.name} skipped this time`) : `${d.r.name}: ${rs(d.r.amount)} saved`, skip ? 'Undo' : 'Change amount', () => skip ? save({ transactions: { id: row.id, src: 'matched' } }).catch(fail) : openSheet('entry', S.transactions.get(row.id))); } catch (e) { fail(e); }
   };
   return html`<div class=${'hero' + (cap && left < 0 ? ' over' : '')}><div class="top"><h1>${monthName(m)}</h1><${SyncButton}/></div>
     ${cap ? html`<p>${left >= 0 ? 'Left to spend' : 'Over your limit by'}</p><p class="big">${rs(Math.abs(left))}</p><${Notes} left=${left} cap=${cap} kept=${kept}/>
@@ -37,11 +38,12 @@ export function Home() {
       : html`<p>Spent this month</p><p class="big">${rs(s.spent)}</p><button class="btn" style="margin-top:16px" onClick=${() => openSheet('cap')}>Set a monthly limit</button>`}</div>
   ${fl > 0 && html`<button class="notice" onClick=${() => go('check')}><${Icon} n="circle-alert"/><span class="grow"><b>${fl} ${fl === 1 ? 'entry needs' : 'entries need'} checking</b></span><${Icon} n="chevron-right"/></button>`}
   ${over.map(({ c, v }) => html`<button class="notice" onClick=${() => go('entries', { filter: { kind: 'expense', category_id: c.id, from: m + '-01' } })}><${Icon} n="circle-alert"/><span class="grow"><b>${c.name}: ${v > c.budget ? `${rs(v - c.budget)} over budget` : `${rs(c.budget - v)} left`}</b>, ${rs(v)} of ${rs(c.budget)}</span><${Icon} n="chevron-right"/></button>`)}
-  ${pl?.short && html`<button class="notice" onClick=${() => go('plan')}><${Icon} n="calendar-clock"/><span class="grow"><b>Your plan runs short in ${mon(pl.short.month)}</b>, by ${rs(-pl.short.end)}</span><${Icon} n="chevron-right"/></button>`}
+  ${pl?.short && html`<button class="notice" onClick=${() => go('plan')}><${Icon} n="calendar-clock"/><span class="grow"><b>Your plan runs short in ${mon(pl.short.month)}</b>, by ${rs(-pl.short.end - pl.short.kept)}</span><${Icon} n="chevron-right"/></button>`}
   ${stale && html`<button class="notice" onClick=${() => go('backup')}><${Icon} n="download"/><span class="grow"><b>Save a backup.</b> These entries are only on this device.</span><${Icon} n="chevron-right"/></button>`}
   <div class="cols">
-  ${dues.length > 0 && html`<section><h2>Due soon</h2><div class="list">${dues.map(d => html`<div style="flex-wrap:wrap"><${CatIcon} t=${d.r}/><span class="grow"><div class="t">${d.r.name}</div><div class=${'s' + (d.date < today() ? ' bad' : '')}>${rs(d.r.amount)}, ${d.date < today() ? 'was due ' : ''}${dayName(d.date)}</div></span>
-      <button class="btn" style="min-height:44px" onClick=${() => pay(d)}>${d.r.kind === 'income' ? 'Received' : 'Paid'}</button><button class="ib" aria-label=${'Skip ' + d.r.name + ' this time'} onClick=${() => pay(d, true)}><${Icon} n="x"/></button></div>`)}</div></section>`}
+  ${dues.length > 0 && html`<section><h2>Due soon</h2><div class="list">${dues.map(d => html`<div style="flex-wrap:wrap"><${CatIcon} t=${d.r}/><span class="grow"><div class="t">${d.r.name}</div><div class=${'s' + (d.date < today() ? ' bad' : '')}>${d.spent ? `${rs(d.spent)} of ${rs(d.r.amount)} spent, ` : `${rs(d.r.amount)}, `}${d.date < today() ? 'was due ' : ''}${dayName(d.date)}</div></span>
+      ${d.spent ? html`<button class="btn" style="min-height:44px" onClick=${() => pay(d, true)}>Done</button>` : html`<button class="btn" style="min-height:44px" onClick=${() => pay(d)}>${d.r.kind === 'income' ? 'Received' : 'Paid'}</button><button class="ib" aria-label=${'Skip ' + d.r.name + ' this time'} onClick=${() => pay(d, true)}><${Icon} n="x"/></button>`}
+      ${d.like.length > 0 && html`<button class="hint" onClick=${() => markAs(d.like.map(t => t.id), d.r.name).then(n => toast(`${n} added to ${d.r.name}`, 'Undo', () => markAs(d.like.map(t => t.id), null))).catch(fail)}><span class="grow"><b>Part of this? ${d.like.length === 1 ? '' : `${d.like.length} entries, `}${rs(sum(d.like, t => t.amount))}</b><span class="dim small">${d.like.slice(0, 4).map(t => t.note).join(', ')}</span></span><span class="yes">Add</span></button>`}</div>`)}</div></section>`}
   <section><div class="row between head"><h2>Latest entries</h2>${latest.length > 0 && html`<button class="row" style="color:var(--teal-ink);font-weight:600;min-height:44px;gap:2px" onClick=${() => go('entries')}>All entries<${Icon} n="chevron-right"/></button>`}</div>
     ${latest.length ? html`<div class="list">${latest.map(({ t, p }) => html`<${Entry} key=${(p || '') + t.id} t=${t} partner=${p}/>`)}</div>` : html`<div class="empty"><p>No entries yet. Tap Add to save your first one, or bring in your Money Manager history.</p><button class="btn" onClick=${() => go('import')}><${Icon} n="upload"/>Import from Money Manager</button></div>`}</section>
   <section><div class="row between head"><h2>Money you can use</h2><button class="num" style="font-size:20px;min-height:44px" onClick=${() => go('accounts')}>${rs(ready)}</button></div>
@@ -61,11 +63,11 @@ export function Entries() {
   const [q, setQ] = useState(''), [n, setN] = useState(80), f = A.filter || {};
   const setF = v => set({ filter: v }), w = q.trim().toLowerCase();
   const rows = txns().filter(t => (!f.kind || t.kind === f.kind || (f.kind === 'person' && /^person|settle/.test(t.kind))) && (!f.category_id || t.category_id === f.category_id || (f.category_id === 'other' && t.kind === 'expense' && !cats().has(t.category_id)))
-    && (!f.account_id || t.account_id === f.account_id || t.to_account_id === f.account_id) && (!f.from || t.date >= f.from) && (!f.to || t.date <= f.to) && (!f.min || Math.abs(t.amount) >= +f.min) && (!f.max || Math.abs(t.amount) <= +f.max) && (!f.tag || t.tag === f.tag) && (!f.note || (t.note || '').trim().toLowerCase() === (f.note === '-' ? '' : f.note)) && (!f.person || (t.person || '').toLowerCase() === f.person)
+    && (!f.account_id || t.account_id === f.account_id || t.to_account_id === f.account_id) && (!f.from || t.date >= f.from) && (!f.to || t.date <= f.to) && (!f.min || Math.abs(t.amount) >= +f.min) && (!f.max || Math.abs(t.amount) <= +f.max) && (!f.tag || t.tag === f.tag) && (!f.ev || isEveryday(t, cats())) && (!f.note || (t.note || '').trim().toLowerCase() === (f.note === '-' ? '' : f.note)) && (!f.person || (t.person || '').toLowerCase() === f.person)
     && (!w || [titleOf(t), t.note, t.person, t.tag, cats().get(t.category_id)?.name, String(Math.abs(t.amount))].some(x => x && String(x).toLowerCase().includes(w))));
   const spent = sum(rows.filter(t => t.kind === 'expense'), t => t.amount), got = sum(rows.filter(t => t.kind === 'income'), t => t.amount);
   const days = []; for (const t of rows.slice(0, n)) { if (!days.length || days[days.length - 1][0] !== t.date) days.push([t.date, []]); days[days.length - 1][1].push(t); }
-  const label = { kind: v => v === 'person' ? 'Person' : KINDS[v], category_id: v => cats().get(v)?.name || 'Other', account_id: v => S.accounts.get(v)?.name, from: v => 'From ' + dayName(v), to: v => 'To ' + dayName(v), min: v => 'Over ' + rs(v), max: v => 'Under ' + rs(v), tag: v => 'For ' + v, note: v => v === '-' ? 'No note' : `“${v}”`, person: v => v };
+  const label = { kind: v => v === 'person' ? 'Person' : KINDS[v], category_id: v => cats().get(v)?.name || 'Other', account_id: v => S.accounts.get(v)?.name, from: v => 'From ' + dayName(v), to: v => 'To ' + dayName(v), min: v => 'Over ' + rs(v), max: v => 'Under ' + rs(v), tag: v => 'For ' + v, ev: () => 'Everyday', note: v => v === '-' ? 'No note' : `“${v}”`, person: v => v };
   const on = Object.keys(f).filter(k => f[k]);
   return html`<${Top} title="Entries" back=${null}><button class="ib" aria-label="Filter" onClick=${() => openSheet('filter', { value: f, apply: setF })}><${Icon} n="settings-2"/></button><//>
     <input id="search" type="search" aria-label="Search entries" placeholder="Search notes, people, amounts" value=${q} onInput=${e => { setQ(e.target.value); setN(80); }}/>
@@ -210,14 +212,12 @@ async function applySetup(d) {
   if (n) await save(ch);
   return n;
 }
-/** A bill that is already in the imported history is not due any more. */
-async function matchBills() {
-  const pool = txns().filter(t => /^mm/.test(t.src || '')), rows = [];
-  for (const r of list('recurring')) for (const d of dueDates(r, addDays(today(), 3), has)) {
-    const row = fromRule(r, d), i = pool.findIndex(t => twin(row, [t], r.freq === 'weekly' ? 3 : 7) && t.category_id === row.category_id);
-    if (i >= 0) { pool.splice(i, 1); rows.push({ ...row, src: 'matched', deleted_at: new Date().toISOString() }); }
+/** An imported payment that is clearly a planned cost gets its name as a mark, so it stays outside the monthly limit. */
+async function markPlanned() {
+  for (const [id, c] of coverBills(list('recurring').filter(r => r.kind === 'expense' && isPlan(r)), txns(), addDays(today(), 45), k => S.transactions.has(k))) {
+    const r = list('recurring').find(r => id.startsWith(`p:${r.id}:`)), ids = c.ids.filter(x => !S.transactions.get(x)?.tag);
+    if (r && ids.length) await markAs(ids, r.name);
   }
-  if (rows.length) await save({ transactions: rows });
 }
 export function Import() {
   const [st, setSt] = useState({}), [busy, setBusy] = useState(''), [err, setErr] = useState('');
@@ -253,7 +253,7 @@ export function Import() {
       await putRaw('transactions', [...p.add, ...p.change].map(dirty));
       await putRaw('transactions', p.remove.map(t => dirty({ ...t, deleted_at: now, edited_at: now })));
       const ch = { prefs: { id: 'main', mm_version: Math.max(out.version, prefs().mm_version || 0), people_from: prefs().people_from || setup?.prefs?.people_from || today(), cap: prefs().cap ?? setup?.prefs?.cap ?? null } };
-      await save(ch); if (setup) await applySetup(setup); await matchBills(); await done();
+      await save(ch); if (setup) await applySetup(setup); await done(); await markPlanned(); await done();
       const fl = flagged().length; setSt({}); go(fl ? 'check' : 'home'); toast(`${p.add.length + p.change.length} entries imported`);
     } catch (x) { setErr(x.message); }
     setBusy('');

@@ -66,6 +66,8 @@ export function people(txns, from) {
   return Object.values(p).sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance));
 }
 
+/** Part of a planned cost: added with its Paid button, or marked with its name (see txns in store.js). */
+export const planned = t => !!t.plan || !!t.id?.startsWith('p:');
 /** Month totals. Only "need" and "want" count as spending. uptoDay limits to the first N days. */
 export function monthStats(txns, cats, month, uptoDay = 31) {
   const s = { month, income: 0, need: 0, want: 0, saving: 0, debt: 0, spent: 0, capped: 0, corrections: 0, count: 0, byCat: {}, byTag: {} };
@@ -79,7 +81,7 @@ export function monthStats(txns, cats, month, uptoDay = 31) {
       if (n === 'saving' || n === 'debt') { s[n] += a; continue; }
       const k = n === 'need' ? 'need' : 'want';
       s[k] += a; s.spent += a; s.count++;
-      if (!c?.outside_cap && !t.id?.startsWith('p:')) s.capped += a;     // planned big costs have their own page
+      if (!c?.outside_cap && !planned(t)) s.capped += a;     // planned big costs have their own page
       const id = c ? c.id : 'other';
       s.byCat[id] = (s.byCat[id] || 0) + a;
       if (t.tag) s.byTag[t.tag] = (s.byTag[t.tag] || 0) + a;
@@ -111,6 +113,33 @@ export function dueDates(rule, until, hasEntry) {
   }
   return out;
 }
+const NEAR = { weekly: [1, 3], monthly: [4, 14], quarterly: [10, 30], yearly: [30, 45], once: [30, 45] };      // days before and after the due date
+const low = x => String(x || '').trim().toLowerCase();
+/** Bills and planned costs that your own entries already cover, typed or imported, so nothing is counted twice.
+ *  Returns Map: occurrence id -> { spent, done, ids }. A planned cost can be paid in parts: entries marked with its name add up. */
+export function coverBills(rules, txns, until, exists) {
+  const out = new Map(), used = new Set(), pairs = [], by = new Map(), tags = new Map();
+  const key = t => t.kind === 'transfer' ? 'to:' + t.to_account_id : t.kind + ':' + t.category_id;
+  for (const t of txns) {
+    if (/^[rp]:/.test(t.id) || !['expense', 'income', 'transfer'].includes(t.kind)) continue;
+    const k = key(t); by.has(k) ? by.get(k).push(t) : by.set(k, [t]);
+    if (t.tag) { const g = low(t.tag); tags.has(g) ? tags.get(g).push(t) : tags.set(g, [t]); }
+  }
+  for (const r of rules) {
+    const [before, after] = NEAR[r.freq] || NEAR.monthly, parts = isPlan(r) && r.kind === 'expense' ? tags.get(low(r.name)) || [] : [], name = low(r.name);
+    for (const d of dueDates(r, until, exists)) {
+      const id = occId(r, d), from = addDays(d, -before), to = addDays(d, after), mine = parts.filter(t => !used.has(t.id) && t.date >= addDays(from, -45) && t.date <= addDays(to, 45));
+      if (mine.length) { const spent = sum(mine, t => t.amount); mine.forEach(t => used.add(t.id)); out.set(id, { spent, done: spent >= r.amount * .95, ids: mine.map(t => t.id) }); continue; }
+      for (const t of by.get(key(r)) || []) {
+        if (t.date < from || t.date > to) continue;
+        const off = Math.abs(t.amount - r.amount) / r.amount, n = low(t.note), same = n.length > 2 && (n.includes(name) || name.includes(n));
+        if (off <= .1 || (same && t.amount >= r.amount * .5 && t.amount <= r.amount * 2)) pairs.push({ id, t, cost: Math.min(off, 1) * 20 + daysApart(d, t.date) - (same ? 5 : 0) });
+      }
+    }
+  }
+  for (const { id, t } of pairs.sort((a, b) => a.cost - b.cost)) if (!used.has(t.id) && !out.has(id)) { used.add(t.id); out.set(id, { spent: +t.amount, done: true, ids: [t.id] }); }
+  return out;
+}
 export function nextDate(rule, hasEntry) {
   for (let n = 0; n < 600; n++) { const d = occurrence(rule, n); if (!hasEntry(occId(rule, d))) return d; if (rule.freq === 'once') return; }
 }
@@ -119,7 +148,7 @@ export const median = a => { const s = [...a].sort((x, y) => x - y), h = s.lengt
 
 /** Month-by-month look ahead. Day-to-day spending already covers weekly and monthly bills inside the limit,
  *  so only planned costs, and monthly bills outside the limit, are taken off separately. */
-export function forecast({ start, income, spend, received = 0, rules, cats, ready, has, months = 12, from = today() }) {
+export function forecast({ start, income, spend, received = 0, early = 0, spent = () => 0, rules, cats, ready, has, months = 12, from = today() }) {
   const out = [], day = +from.slice(8); let bal = start;
   for (let i = 0; i < months; i++) {
     const m = addMonth(monthOf(from), i), end = `${m}-${daysIn(m)}`, items = [];
@@ -129,9 +158,12 @@ export function forecast({ start, income, spend, received = 0, rules, cats, read
       if (r.kind === 'expense' && (isPlan(r) || out_)) v = -r.amount;
       else if (r.kind === 'income' && r.freq === 'once') v = +r.amount;
       else if (r.kind === 'transfer') v = (ready.has(r.to_account_id) ? r.amount : 0) - (ready.has(r.account_id) ? r.amount : 0);
-      if (v) for (const d of dueDates(r, end, has)) if (i === 0 || monthOf(d) === m) items.push({ id: r.id, name: r.name, date: d, amount: v, freq: r.freq });
+      if (v) for (const d of dueDates(r, end, has)) if (i === 0 || monthOf(d) === m) {
+        const part = r.kind === 'expense' ? Math.min(r.amount, spent(occId(r, d))) : 0;         // already paid in parts
+        items.push({ id: r.id, name: r.name, date: d, amount: r2(v + part), freq: r.freq, ...(r.kind === 'transfer' ? { from: r.account_id, to: r.to_account_id } : {}) });
+      }
     }
-    const inc = i ? income : Math.max(0, income - received), sp = i ? spend : spend * (daysIn(m) - day + 1) / daysIn(m);
+    const inc = i === 0 ? Math.max(0, income - received) : i === 1 ? Math.max(0, income - early) : income, sp = i ? spend : spend * (daysIn(m) - day + 1) / daysIn(m);
     bal = r2(bal + inc - sp + sum(items, x => x.amount));
     out.push({ month: m, income: r2(inc), spend: r2(sp), items: items.sort((a, b) => a.date.localeCompare(b.date)), end: bal });
   }
