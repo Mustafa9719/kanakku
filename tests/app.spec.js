@@ -335,6 +335,21 @@ test('one bad entry never blocks the others; idle devices ask one small question
   await p.waitForTimeout(1500); expect((await s.sql(`select 1 from transactions`)).length).toBe(3);
   await p.evaluate(async () => { const y = await import('/js/sync.js'); await y.sync(); await y.sync(); }); await p.waitForTimeout(500); const before = s.calls; await p.evaluate(async () => { const y = await import('/js/sync.js'); await y.sync(); }); expect(s.calls - before).toBe(1);
 });
+test('a friend on the same database is completely apart', async ({ browser }) => {
+  const s = await server(), a = await device(browser, s, 'u1@x.com'); const c = await browser.newContext({ serviceWorkers: 'block' }); await s.attach(c); const f = await c.newPage(); f.ctx = c;
+  await f.goto('http://localhost:4173/'); await f.waitForSelector('.hero'); await add(f, 77, 'Groceries', 'Friend milk');                 // he tries the app before he signs in
+  await f.goto('http://localhost:4173/#sync'); await f.fill('#email', 'u3@x.com'); await f.fill('#password', 'pw'); await f.getByRole('button', { name: 'Sign in' }).click(); await expect(f.getByText('This device already holds 1 entry.')).toBeVisible(); expect(await f.evaluate(async () => (await import('/js/store.js')).S.meta.user ?? null)).toBe(null);
+  await f.getByRole('button', { name: 'Yes, they are mine. Sign in' }).click(); await expect(f.getByText('This login has no access yet')).toBeVisible(); expect((await s.sql('select 1 from transactions')).length).toBe(0);
+  await s.sql(`insert into members (user_id, name) values ('33333333-3333-3333-3333-333333333333', 'Friend')`); await now(f); expect((await s.sql('select note from transactions')).map(r => r.note)).toEqual(['Friend milk']);
+  await home(a); await add(a, 111, 'Groceries', 'Our shared rice'); await a.getByRole('button', { name: /Our shared rice/ }).click(); await a.locator('#shared').check(); await a.getByRole('button', { name: 'Save entry' }).click(); await now(a);
+  await home(f); await f.getByRole('button', { name: /Friend milk/ }).click(); await f.locator('#shared').check(); await f.getByRole('button', { name: 'Save entry' }).click(); await now(f); await now(a);
+  const all = p => p.evaluate(async () => { const { S } = await import('/js/store.js'); return [[...S.transactions.values()].map(t => t.note), S.partner.length, S.meta.members.length]; });
+  expect(await all(f)).toEqual([['Friend milk'], 0, 1]); expect(await all(a)).toEqual([['Our shared rice'], 0, 2]);
+});
+test('an entry reopened while it syncs saves without a false warning', async ({ browser }) => {
+  const s = await server(), a = await device(browser, s, 'u1@x.com'); await home(a); await add(a, 111, 'Groceries', 'Rice'); await a.getByRole('button', { name: /Rice/ }).click(); await expect.poll(async () => (await s.sql('select 1 from transactions')).length).toBe(1); await a.waitForTimeout(400);
+  await a.locator('#shared').check(); await a.getByRole('button', { name: 'Save entry' }).click(); await expect(a.getByRole('dialog')).toHaveCount(0);
+});
 test('works with the older database until it is updated, and the update keeps data', async ({ browser }) => {
   test.skip(!process.env.OLD_SCHEMA, 'set OLD_SCHEMA'); const s = await server({ schema: fs.readFileSync(process.env.OLD_SCHEMA, 'utf8') }), p = await device(browser, s, 'u1@x.com');
   await home(p); await add(p, 42, 'Groceries', 'Before'); await now(p); expect((await s.sql(`select 1 from transactions where note='Before'`)).length).toBe(1);

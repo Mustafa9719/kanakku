@@ -2,18 +2,18 @@
 // so tests use the real privacy rules, triggers and constraints. Nothing leaves this process.
 import { PGlite } from '@electric-sql/pglite';
 import fs from 'fs';
-export const U1 = '11111111-1111-1111-1111-111111111111', U2 = '22222222-2222-2222-2222-222222222222';
+export const U1 = '11111111-1111-1111-1111-111111111111', U2 = '22222222-2222-2222-2222-222222222222', U3 = '33333333-3333-3333-3333-333333333333';
 const BOOT = `create role anon; create role authenticated; create schema auth;
   create table auth.users (id uuid primary key, email text);
   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
   grant usage on schema auth, public to anon, authenticated;
-  insert into auth.users values ('${U1}', 'u1@x.com'), ('${U2}', 'u2@x.com');`;
+  insert into auth.users values ('${U1}', 'u1@x.com'), ('${U2}', 'u2@x.com'), ('${U3}', 'u3@x.com');`;
 const id = s => '"' + s.replace(/"/g, '') + '"';
 
 export async function server({ schema } = {}) {
   const pg = new PGlite(), sql = schema || fs.readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
   await pg.exec(BOOT); await pg.exec(sql);
-  await pg.exec(`insert into public.members values ('${U1}', 'One'), ('${U2}', 'Two')`);
+  await pg.exec(`insert into public.members (user_id, name) values ('${U1}', 'One'), ('${U2}', 'Two')`); if (/family text/.test(sql)) await pg.exec(`update public.members set family = 'home'`);
   const st = { pg, down: false, loseReply: 0, lag: 0, calls: 0, sql: async (q, p) => (await pg.query(q, p)).rows };
   const as = (uid, q, p) => pg.transaction(async tx => {
     await tx.query(`select set_config('test.uid', $1, true)`, [uid]); await tx.exec('set local role authenticated');
@@ -50,7 +50,7 @@ export async function server({ schema } = {}) {
       if (q.method() === 'OPTIONS') return r.fulfill({ status: 204, headers }).catch(() => {});
       if (u.pathname.includes('/auth/')) {
         if (u.pathname.endsWith('logout')) return json({});
-        const b = q.postDataJSON(), uid = { 'u1@x.com': U1, 'u2@x.com': U2 }[b.email];
+        const b = q.postDataJSON(), uid = { 'u1@x.com': U1, 'u2@x.com': U2, 'u3@x.com': U3 }[b.email];
         if (!uid || b.password !== 'pw') return json({ error_code: 'invalid_credentials', msg: 'Invalid login credentials' }, 400);
         return json({ access_token: 'token-' + uid, token_type: 'bearer', expires_in: 36000, expires_at: Math.floor(Date.now() / 1000) + 36000, refresh_token: 'r', user: { id: uid, email: b.email, aud: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '2026-01-01' } });
       }

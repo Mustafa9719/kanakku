@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the device so it opens with no internet.
 // When you change ANY app file, raise VERSION by one. Devices then download the new version.
-const VERSION = 7;
+const VERSION = 8;
 const CACHE = 'kanakku-' + VERSION;
 const FILES = ['./', 'index.html', 'config.js', 'manifest.webmanifest', 'css/app.css', 'icons/k-192.png', 'icons/k-512.png',
   ...['main', 'ui', 'forms', 'screens', 'store', 'sync', 'logic', 'defaults', 'importer', 'icons', 'lock', 'data', 'analysis', 'invest', 'history', 'charts', 'insights'].map(f => `js/${f}.js`),

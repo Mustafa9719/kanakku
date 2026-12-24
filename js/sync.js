@@ -85,7 +85,7 @@ function explain(e) {
   if (lost(e)) return 'Could not reach the server. Your entries are safe on this device and will sync later.';
   if (c === '42P01' || c === 'PGRST205') return 'The database tables are missing. Run schema.sql in Supabase.';
   if (c === '42703' || c === 'PGRST204') return 'The database needs an update. Run the newest schema.sql in Supabase.';
-  if (c === '42501') return 'Your login is not in the members list. Run the last step of schema.sql.';
+  if (c === '42501') return 'This login has no access yet. The owner of the database must add it to the members list (last step of schema.sql). Your entries stay on this device until then.';
   return e?.message || String(e);
 }
 const ask = async q => { const { data, error } = await q; if (error) throw error; return data; };

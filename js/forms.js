@@ -64,7 +64,8 @@ export function EntryForm({ data }) {
       to_account_id: f.kind === 'transfer' ? f.to_account_id : null, category_id: needCat ? f.category_id : null, person: tab === 'person' ? f.person.trim() : null,
       tag: f.kind === 'expense' && f.tag.trim() || null, note: f.note.trim() || null, shared: f.kind === 'expense' && f.shared, flag: null, src: data.src || null, deleted_at: null };
     const live = !isNew && S.transactions.get(data.id);
-    if (live && data.edited_at && live.edited_at !== data.edited_at && !warned.current) { warned.current = true; return setErr(`This entry was just changed on another device (now ${rs(Math.abs(live.amount), true)}). Save again to keep your version.`); }
+    // compare what is in it: syncing alone also touches the row, for example the way its time is written
+    if (live && data.edited_at && ['kind', 'amount', 'date', 'account_id', 'to_account_id', 'category_id', 'person', 'tag', 'note', 'shared', 'deleted_at'].some(k => (live[k] ?? null) !== (data[k] ?? null)) && !warned.current) { warned.current = true; return setErr(`This entry was just changed on another device (now ${rs(Math.abs(live.amount), true)}). Save again to keep your version.`); }
     if (isNew && row.kind === 'expense' && !row.tag) for (const id of coverBills(rules, [row], addDays(row.date, 45), has).keys()) row.tag = rules.find(r => id.startsWith(`p:${r.id}:`))?.name || null;      // clearly a planned cost
     let rows = row;
     if (isNew && split && f.kind === 'expense') {

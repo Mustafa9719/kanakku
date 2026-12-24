@@ -15,6 +15,9 @@ create table if not exists public.members (
   user_id uuid primary key references auth.users (id) on delete cascade,
   name    text not null
 );
+-- family: people with the same word here see each other's entries marked "Shared", and nothing else.
+-- Empty = this person is alone: sees nobody and is seen by nobody. That is the safe start for everyone new.
+alter table public.members add column if not exists family text;
 
 -- Only people listed in "members" can use this database at all.
 create or replace function public.is_member() returns boolean
@@ -23,6 +26,16 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke execute on function public.is_member() from public, anon;
 grant execute on function public.is_member() to authenticated;
+
+-- You, and the people in your family.
+create or replace function public.family_ids() returns setof uuid
+language sql stable security definer set search_path = '' as $$
+  select b.user_id from public.members a
+  join public.members b on b.user_id = a.user_id or lower(trim(b.family)) = nullif(lower(trim(a.family)), '')
+  where a.user_id = auth.uid();
+$$;
+revoke execute on function public.family_ids() from public, anon;
+grant execute on function public.family_ids() to authenticated;
 
 create table if not exists public.accounts (
   user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
@@ -163,10 +176,10 @@ begin
   end loop;
 end $$;
 
--- The other member can READ (never change) entries marked as shared.
+-- People in the same family can READ (never change) entries marked as shared.
 drop policy if exists "shared entries" on public.transactions;
 create policy "shared entries" on public.transactions for select to authenticated
-  using (shared and (select public.is_member()));
+  using (shared and user_id in (select public.family_ids()));
 drop index if exists public.transactions_shared;
 create index if not exists transactions_shared_live on public.transactions (id) where shared and deleted_at is null;
 create index if not exists transactions_by_date on public.transactions (user_id, date);
@@ -194,7 +207,7 @@ grant execute on function public.sync_state() to authenticated;
 alter table public.members enable row level security;
 drop policy if exists "members see members" on public.members;
 create policy "members see members" on public.members for select to authenticated
-  using ((select public.is_member()));
+  using (user_id in (select public.family_ids()));
 revoke all on public.members from anon, authenticated;
 grant select on public.members to authenticated;
 
@@ -235,10 +248,19 @@ create or replace view public.v_balances with (security_invoker = true) as
 revoke all on public.v_spending, public.v_monthly, public.v_balances from anon;
 grant select on public.v_spending, public.v_monthly, public.v_balances to authenticated;
 
--- AFTER you add the two users (Authentication > Users > Add user), run this once,
--- with your own emails and names:
+-- ADD A PERSON. First make the login: Authentication > Users > Add user. Then run one of these with the right email.
 --
--- insert into public.members (user_id, name)
--- select id, case email when 'you@example.com' then 'Your name' else 'Partner name' end
--- from auth.users where email in ('you@example.com', 'partner@example.com')
--- on conflict (user_id) do update set name = excluded.name;
+-- You and your partner (same family word: you see each other's Shared entries):
+--   insert into public.members (user_id, name, family)
+--   select id, case email when 'you@example.com' then 'Your name' else 'Partner name' end, 'home'
+--   from auth.users where email in ('you@example.com', 'partner@example.com')
+--   on conflict (user_id) do update set name = excluded.name, family = excluded.family;
+--
+-- Someone else, completely apart (no family word):
+--   insert into public.members (user_id, name, family)
+--   select id, 'Friend', null from auth.users where email = 'friend@example.com'
+--   on conflict (user_id) do update set name = excluded.name, family = excluded.family;
+--
+-- The owner of this Supabase project can always read every row here in the dashboard. Tell the people you add.
+-- Take a person's access away again (their rows stay):
+--   delete from public.members where user_id = (select id from auth.users where email = 'friend@example.com');

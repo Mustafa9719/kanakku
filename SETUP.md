@@ -17,10 +17,17 @@ Part A alone gives you a working app on one device. Part B adds login and sync.
 2. Open **SQL Editor**, paste all of `supabase/schema.sql` and press **Run**.
 3. Go to **Authentication > Users > Add user** and create two users with email and password. Tick the option to confirm the email automatically.
 4. In the Authentication settings, turn off **Allow new users to sign up**.
-5. Back in **SQL Editor**, run the last block of `schema.sql` (remove the `--` at the start of each line) with your two emails and names. Only people in this list can use the database.
+5. Back in **SQL Editor**, run the last block of `schema.sql` (remove the `--` at the start of each line) with your two emails and names. The word in `family` must be the same for both, for example `home`: then you see each other's **Shared** entries. Only people in this list can use the database.
 6. Copy two values: the **Project URL** and the **Publishable key** (Settings > API Keys, or the Connect button).
 7. On GitHub open `config.js`, press the pencil, and paste both between the quotes. Then open `sw.js` and raise `VERSION` by one (for example 2 becomes 3). Commit both.
 8. Open the app again. When it says a new version is ready, press **Update**. Then go to **More > Sync** and sign in.
+
+### Adding someone who should be apart, such as a friend
+
+1. **Authentication > Users > Add user**.
+2. In **SQL Editor** run the "Someone else" block at the end of `schema.sql` with that email. Leave `family` empty (`null`).
+
+You and this person then see nothing of each other in the app. But the owner of the Supabase project can always read every row in the dashboard. Someone who wants a database that nobody else can read should make their own copy of this project with their own free Supabase account: follow Part A and B.
 
 The publishable key is meant to be public. **Never** put the secret or service_role key in any file.
 
